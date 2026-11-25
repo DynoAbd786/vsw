@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import pyvista as pv
 
-from conftest import cylinder_points, shift_z
+from helpers import cylinder_points, shift_z
 from vsw.braid import lay_braid
 from vsw.device import BraidedDevice
 from vsw.export import fluid_solid, mesh_report, stent_mesh, wire_tube, write_combined

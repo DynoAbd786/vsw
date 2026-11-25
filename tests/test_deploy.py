@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from conftest import fixed_placement
+from helpers import fixed_placement
 from vsw.deploy import (ANEURYSM_OPENING, BRANCH_OPENING, CAPPED, CONTACT, WALL, classify_openings, expand,
                         make_envelope)
 from vsw.device import BraidedDevice

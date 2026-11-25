@@ -1,4 +1,4 @@
-from PySide6.QtWidgets import QCheckBox, QLabel, QTableWidget, QTableWidgetItem
+from PySide6.QtWidgets import QCheckBox, QHeaderView, QLabel, QTableWidget, QTableWidgetItem
 
 from vsw.app.panels import Panel
 
@@ -13,6 +13,9 @@ class InspectPanel(Panel):
         super().__init__(window)
         self.table = QTableWidget(0, 4)
         self.table.setHorizontalHeaderLabels(["check", "result", "value", "limit"])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setMinimumHeight(260)
         self.layout_.addWidget(self.table)
         self.summary = QLabel("")
         self.summary.setWordWrap(True)

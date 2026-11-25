@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parent))  # fake_viewer
+sys.path.append(str(Path(__file__).parent))  # fake_viewer (appended: must not shadow tests/)
 
 # Qt fixes its platform once per process: widget tests run offscreen unless VSW_GUI=1, which runs every
 # app test (including `gui` ones) on the real desktop.

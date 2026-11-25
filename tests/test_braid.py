@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from conftest import cylinder_points
+from helpers import cylinder_points
 from vsw.braid import BraidError, lay_braid
 from vsw.device import BraidedDevice
 

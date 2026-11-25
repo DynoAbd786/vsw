@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import pyvista as pv
 
-from conftest import cylinder_points
+from helpers import cylinder_points
 from vsw.braid import lay_braid
 from vsw.checks import (check_apposition, check_converged, check_no_penetration, check_outputs, check_spacing,
                         check_wire_lengths, metal_coverage)

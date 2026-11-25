@@ -68,6 +68,21 @@ bash scripts/setup_envs.sh
 conda run -n vsw vsw doctor
 ```
 
+## Desktop app
+
+```bash
+conda run -n vsw vsw-app
+```
+
+A Qt6 window (native on Wayland) that walks one vessel through the workflow: **1. Load** a surface →
+**2. Ends & centrelines** (pick the inlet; seeds for closed surfaces) → **3. Aneurysm** (click it, or
+*Suggest*) → **4. Plan** (path, position slider, diameter/length or *Auto*; out-of-range plans explain
+why) → **5. Deploy** (GPU expansion with a replay) → **6. Inspect** (every check, metal coverage, layer
+toggles, stent coloured by its gap to the wall) → **7. Export** (same files as `vsw deploy`). Every step
+has a `vsw deploy` option behind it; the app contains no algorithm code.
+
+![vsw-app on Aneurisk 0065](docs/results/app-screenshot.png)
+
 ## Use
 
 ```bash
@@ -75,6 +90,8 @@ conda run -n vsw vsw deploy vessel.stl --aneurysm X,Y,Z --out runs
 conda run -n vsw vsw points path/to/models --out runs/points
 conda run -n vsw vsw batch path/to/models --points points.csv --out runs/batch
 conda run -n vsw pytest
+VSW_GUI=1 conda run -n vsw pytest tests/app   # also the tests that open real windows
+python scripts/view.py runs/try/0065          # open the newest result in a 3D window
 ```
 
 `vsw deploy` exits 0 when every check passes, 1 when a check fails, 2 when the vessel is out of device
