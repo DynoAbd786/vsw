@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from vsw import __version__
-from vsw.braid import lay_braid
+from vsw.braid import BraidError, lay_braid
 from vsw.checks import (check_apposition, check_converged, check_no_penetration, check_outputs, check_spacing,
                         check_wire_lengths, metal_coverage)
 from vsw.deploy import ANEURYSM_OPENING, BRANCH_OPENING, classify_openings, expand, make_envelope
@@ -106,7 +106,13 @@ def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, 
                                "branch_cells": int((labels == BRANCH_OPENING).sum())}
         metrics["expansion"] = {"steps": res.steps, "converged": res.converged, "seconds": round(res.seconds, 3)}
         lap("expand")
-        braid = lay_braid(res.points, env.u, dev, placement.s_start)
+        try:
+            braid = lay_braid(res.points, env.u, dev, placement.s_start)
+        except BraidError as e:
+            if env.u[-1] >= placement.path.length - 1e-6:   # the vessel ends before the braid does
+                raise OutOfDeviceRange("vessel end", f"{e}; the vessel ends {placement.path.length - placement.s_start:.1f} mm "
+                                                     f"past the stent start") from e
+            raise
         # Wires run between envelope grid points, so at a sharp aneurysm rim they can cut the wall. Keep every
         # wire point a wire radius plus 1 µm inside; touching exactly also cuts off fluid pockets in the solid.
         sizes = [len(w) for w in braid.wires]

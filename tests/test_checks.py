@@ -61,7 +61,7 @@ def test_stretched_wire_detected(cyl):
 
 def test_bunched_wires_detected(cyl):
     b, f, dev, _ = cyl
-    b.uv[1] = b.uv[1].copy(); b.uv[1][:, 1] = b.uv[0][:, 1] + 0.01   # wire 1 lies on top of wire 0
+    b.wires[1] = b.wires[0] + np.array([0.0, 0.0, 0.01])            # wire 1 lies on top of wire 0
     assert not check_spacing(b).passed
 
 

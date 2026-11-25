@@ -60,23 +60,25 @@ def check_wire_lengths(braid: Braid, device: BraidedDevice, rtol: float = 0.01) 
 
 
 def check_spacing(braid: Braid, n_samples: int = 50, limit: float = 1.5) -> Check:
+    """At rows spread over the braid, the real 3D gaps between neighbouring same-direction wires."""
     lo = max(uv[:, 0].min() for uv in braid.uv)
     hi = min(uv[:, 0].max() for uv in braid.uv)
     worst = 1.0
     for r in np.linspace(lo, hi, n_samples + 2)[1:-1]:
         for sgn in (1, -1):
-            vs = []
-            for uv, dirn in zip(braid.uv, braid.direction):
+            vs, ps = [], []
+            for w, uv, dirn in zip(braid.wires, braid.uv, braid.direction):
                 if dirn != sgn:
                     continue
-                order = np.argsort(uv[:, 0])
-                vs.append(np.interp(r, uv[order, 0], np.unwrap(uv[order, 1])) % (2 * np.pi))
+                k = int(np.argmin(np.abs(uv[:, 0] - r)))
+                vs.append(uv[k, 1] % (2 * np.pi))
+                ps.append(w[k])
             if len(vs) < 2:
                 continue
-            v = np.sort(vs)
-            gaps = np.diff(np.r_[v, v[0] + 2 * np.pi])
-            worst = max(worst, float(gaps.max() / np.median(gaps)))
-    return Check("spacing", worst <= limit, worst, limit, "largest / median gap between same-direction wires")
+            ps = np.asarray(ps)[np.argsort(vs)]
+            gaps = np.linalg.norm(np.roll(ps, -1, axis=0) - ps, axis=1)
+            worst = max(worst, float(gaps.max() / max(np.median(gaps), 1e-12)))
+    return Check("spacing", worst <= limit, worst, limit, "largest / median 3D gap between same-direction wires")
 
 
 def check_converged(result: ExpansionResult, max_steps: int = 20000) -> Check:

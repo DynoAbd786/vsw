@@ -42,7 +42,9 @@ def make_envelope(placement: Placement, du: float = 0.05, n_v: int = 96, margin:
     path = placement.path
     L = placement.s_end - placement.s_start
     u0 = max(0.0, placement.s_start - margin * L)
-    u1 = min(path.length, placement.s_end + margin * L)
+    # downstream, reach as far as a fully stretched wire could, so a braid that lengthens in a narrowing
+    # vessel never runs off the surface (unless the vessel itself ends)
+    u1 = min(path.length, max(placement.s_end + margin * L, placement.s_start + placement.device.wire_length))
     u = np.linspace(u0, u1, int(np.ceil((u1 - u0) / du)) + 1)
     centres = np.array([path.point_at(s) for s in u])
     tangents = np.array([path.tangent_at(s) for s in u])

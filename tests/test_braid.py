@@ -19,7 +19,7 @@ def test_braid_rated_cylinder():
     ang = np.degrees(np.arccos(np.abs(t[:, 2]) / np.linalg.norm(t, axis=1)))
     assert np.median(ang) == pytest.approx(70.0, abs=1.0)
     r = np.linalg.norm(np.concatenate(b.wires)[:, :2], axis=1)
-    assert np.allclose(r, dev.rated_envelope_radius, atol=0.002)   # wires stay on the envelope
+    assert np.allclose(r, dev.rated_envelope_radius, atol=0.003)   # wires stay on the (96-sided) envelope
 
 
 def test_braid_lengthens_in_narrow_vessel():
@@ -33,3 +33,37 @@ def test_braid_runs_off_envelope():
     pts, u = cylinder_points(1.735, 20.0)
     with pytest.raises(BraidError):
         lay_braid(pts, u, BraidedDevice(4.0, 20.0), 0.0)
+
+
+def test_braid_stays_even_on_an_oval_with_uneven_columns():
+    # Real expanded envelopes are not round and their grid columns are not evenly spaced. A braid's
+    # interlacing keeps wires evenly spaced around the stent; per-wire helices drifted and bunched
+    # (spacing ratio 2 → 400 on Aneurisk vessels).
+    from vsw.checks import check_spacing, check_wire_lengths
+    dev = BraidedDevice(4.0, 20.0)
+    u = np.linspace(0, 40, 801)
+    th = 2 * np.pi * np.arange(96) / 96
+    th = th + 0.35 * np.sin(th)                         # uneven columns
+    a, b = 1.95, 1.55                                   # oval
+    x, y = a * np.cos(th), b * np.sin(th)
+    pts = np.stack(np.broadcast_arrays(x[None, :], y[None, :], u[:, None]), axis=-1).astype(float)
+    br = lay_braid(pts, u, dev, 0.0)
+    assert check_spacing(br).passed, check_spacing(br)
+    assert check_wire_lengths(br, dev).passed, check_wire_lengths(br, dev)
+
+
+def test_every_wire_keeps_its_length_over_a_one_sided_bulge():
+    # Over an aneurysm opening the stent bulges out on one side only (capped at its rated radius), so wires
+    # crossing the bulge travel further than wires on the other side. Each wire must still be exactly its
+    # design length (it simply ends at a slightly different place) and stay evenly spaced.
+    from vsw.checks import check_spacing, check_wire_lengths
+    dev = BraidedDevice(4.5, 20.0)
+    u = np.linspace(0, 40, 801)
+    th = 2 * np.pi * np.arange(96) / 96
+    r = np.full((len(u), len(th)), 1.85)
+    bulge = (np.abs(u - 10)[:, None] < 3) & (np.cos(th)[None, :] > 0.5)
+    r[bulge] = dev.rated_envelope_radius
+    pts = np.stack([r * np.cos(th)[None, :], r * np.sin(th)[None, :], np.broadcast_to(u[:, None], r.shape)], axis=-1)
+    br = lay_braid(pts, u, dev, 0.0)
+    assert check_wire_lengths(br, dev).value < 0.002, check_wire_lengths(br, dev)
+    assert check_spacing(br).passed

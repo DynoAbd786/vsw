@@ -58,3 +58,12 @@ def test_branch_and_aneurysm_openings(sab_vessel):
     sac = (np.abs(p[..., 2]) < 1.5) & (p[..., 1] > 2.1)
     assert branch.any() and (lab[branch] == BRANCH_OPENING).all()
     assert sac.any() and (lab[sac] == ANEURYSM_OPENING).all()
+
+
+def test_envelope_reaches_a_full_wire_length(straight_vessel):
+    # a braid in a narrowing vessel can get longer than predicted; the envelope must reach as far as a
+    # fully stretched wire could (or the vessel end)
+    dev = BraidedDevice(4.0, 10.0)
+    env = make_envelope(fixed_placement(straight_vessel, dev, 10, 20))
+    path_len = straight_vessel.paths[0].length
+    assert env.u[-1] >= min(path_len, 10 + dev.wire_length) - 0.06
