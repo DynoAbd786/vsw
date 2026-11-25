@@ -59,3 +59,14 @@ def test_worker_traceback_reaches_metrics(tmp_path):
     tri.save(src)
     r = deploy_case(src, np.array([1.0, 1.0, 0]), tmp_path)
     assert r.category == "error" and "no target seed points" in r.metrics["worker_traceback"]
+
+
+@pytest.mark.vmtk
+def test_deploy_placement_matches_deploy_case(side_vessel):
+    from vsw.pipeline import deploy_placement
+    from vsw.placement import plan_placement
+    dep = deploy_placement(side_vessel, plan_placement(side_vessel, np.array([0, 7.0, 0])))
+    assert dep.passed
+    assert [c.name for c in dep.checks] == ["no_penetration", "apposition", "wire_lengths", "spacing", "kinks",
+                                            "converged", "outputs", "aneurysm_opening"]
+    assert 0.15 < dep.coverage < 0.4 and dep.fluid is not None

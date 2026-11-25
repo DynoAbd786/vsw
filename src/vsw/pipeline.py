@@ -94,6 +94,104 @@ def _json(obj):
     raise TypeError(type(obj))
 
 
+@dataclass
+class Deployment:
+    """Everything one deployment produces, before anything is written to disk."""
+    placement: object
+    envelope: object
+    expansion: object
+    labels: np.ndarray
+    braid: object
+    stent: object
+    fluid: object | None
+    fluid_error: str | None
+    checks: list
+    coverage: float | None
+    field: WallField
+    timings: dict
+
+    @property
+    def passed(self) -> bool:
+        return all(c.passed for c in self.checks)
+
+    def metrics(self) -> dict:
+        p, res, labels = self.placement, self.expansion, self.labels
+        out = {"device": asdict(p.device), "placement": placement_metrics(p),
+               "openings": {"aneurysm_cells": int((labels == ANEURYSM_OPENING).sum()),
+                            "branch_cells": int((labels == BRANCH_OPENING).sum())},
+               "expansion": {"steps": res.steps, "converged": res.converged, "seconds": round(res.seconds, 3)},
+               "checks": [asdict(c) for c in self.checks], "coverage": self.coverage}
+        if self.fluid is not None:
+            out["fluid"] = {"dropped_pockets": int(self.fluid.field_data["dropped_pockets"][0]),
+                            "dropped_pocket_volume": float(self.fluid.field_data["dropped_pocket_volume"][0])}
+        return out
+
+
+def placement_metrics(placement) -> dict:
+    return {"path_index": placement.path_index, "s_start": placement.s_start, "s_end": placement.s_end,
+            "neck_span": placement.neck_span, "aneurysm_point": placement.aneurysm_point}
+
+
+def deploy_placement(vessel, placement) -> Deployment:
+    """Expand, bridge, braid, build the meshes and run every check for one planned placement."""
+    timings: dict[str, float] = {}
+    t = time.time()
+
+    def lap(name):
+        nonlocal t
+        now = time.time()
+        timings[name] = round(now - t, 3)
+        t = now
+
+    dev = placement.device
+    env = make_envelope(placement)
+    field = WallField(vessel.capped)
+    res = bridge_openings(expand(env, field, dev), env, field, dev)
+    neck_rows = (env.u >= placement.neck_span[0]) & (env.u <= placement.neck_span[1])
+    labels = classify_openings(res, placement.aneurysm_point, neck_rows=neck_rows, field=field,
+                               wire_radius=dev.wire_radius)
+    lap("expand")
+    try:
+        braid = lay_braid(res.points, env.u, dev, placement.s_start)
+    except BraidError as e:
+        if env.u[-1] >= placement.path.length - 1e-6:   # the vessel ends before the braid does
+            raise OutOfDeviceRange("vessel end", f"{e}; the vessel ends {placement.path.length - placement.s_start:.1f} mm "
+                                                 f"past the stent start") from e
+        raise
+    # Wires run between envelope grid points, so at a sharp aneurysm rim they can cut the wall; touching
+    # exactly also cuts off fluid pockets in the solid.
+    braid = finish_braid(braid, field, dev)
+    lap("braid")
+    stent = stent_mesh(braid, dev)
+    fluid, fluid_error = None, None
+    try:
+        fluid = fluid_solid(vessel.capped, braid, dev)
+    except FluidError as e:
+        fluid_error = str(e)
+    lap("export")
+    checks = [check_no_penetration(braid, field, dev),
+              check_apposition(braid, field, dev, labels, envelope_points=res.points),
+              check_wire_lengths(braid, dev), check_spacing(braid), check_kinks(braid, dev), check_converged(res),
+              check_outputs(stent, fluid, fluid_error), check_aneurysm_opening(labels)]
+    coverage = metal_coverage(braid, res.points, labels, dev)
+    lap("checks")
+    return Deployment(placement=placement, envelope=env, expansion=res, labels=labels, braid=braid, stent=stent,
+                      fluid=fluid, fluid_error=fluid_error, checks=checks, coverage=coverage, field=field,
+                      timings=timings)
+
+
+def write_outputs(run_dir: Path, vessel, dep: Deployment) -> None:
+    run_dir = Path(run_dir)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    vessel.centrelines.save(run_dir / "centreline.vtp")
+    (run_dir / "placement.json").write_text(json.dumps(placement_metrics(dep.placement), default=_json, indent=2))
+    (run_dir / "frames").mkdir(exist_ok=True)
+    np.savez_compressed(run_dir / "frames" / "envelope.npz", frames=dep.expansion.frames, state=dep.expansion.state)
+    write_combined(run_dir / "combined.vtm", vessel.surface, dep.stent)
+    if dep.fluid is not None:
+        dep.fluid.save(run_dir / "fluid.stl")
+
+
 def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, case_id: str | None = None,
                 inlet_near: np.ndarray | None = None, path_index: int | None = None,
                 device: BraidedDevice | None = None, scale: float = 1.0, seeds=None,
@@ -108,65 +206,22 @@ def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, 
     metrics: dict = {"case_id": case_id, "run_id": run_id, "surface": str(surface_path),
                      "aneurysm_point": aneurysm_point}
     t_all = t = time.time()
-
-    def lap(name):
-        nonlocal t
-        now = time.time()
-        timings[name] = round(now - t, 3)
-        t = now
-
     try:
         vessel = prepare_vessel(load_surface(surface_path, scale=scale), inlet_near=inlet_near, seeds=seeds)
         vessel.centrelines.save(run_dir / "centreline.vtp")
-        lap("prepare")
+        timings["prepare"] = round(time.time() - t, 3)
+        t = time.time()
         placement = plan_placement(vessel, aneurysm_point, path_index=path_index, device=device, centre_s=centre_s)
-        dev = placement.device
-        metrics["device"] = asdict(dev)
-        metrics["placement"] = {"path_index": placement.path_index, "s_start": placement.s_start,
-                                "s_end": placement.s_end, "neck_span": placement.neck_span,
-                                "aneurysm_point": aneurysm_point}
-        (run_dir / "placement.json").write_text(json.dumps(metrics["placement"], default=_json, indent=2))
-        lap("place")
-        env = make_envelope(placement)
-        field = WallField(vessel.capped)
-        res = bridge_openings(expand(env, field, dev), env, field, dev)
-        neck_rows = (env.u >= placement.neck_span[0]) & (env.u <= placement.neck_span[1])
-        labels = classify_openings(res, aneurysm_point, neck_rows=neck_rows, field=field, wire_radius=dev.wire_radius)
-        (run_dir / "frames").mkdir(exist_ok=True)
-        np.savez_compressed(run_dir / "frames" / "envelope.npz", frames=res.frames, state=res.state)
-        metrics["openings"] = {"aneurysm_cells": int((labels == ANEURYSM_OPENING).sum()),
-                               "branch_cells": int((labels == BRANCH_OPENING).sum())}
-        metrics["expansion"] = {"steps": res.steps, "converged": res.converged, "seconds": round(res.seconds, 3)}
-        lap("expand")
-        try:
-            braid = lay_braid(res.points, env.u, dev, placement.s_start)
-        except BraidError as e:
-            if env.u[-1] >= placement.path.length - 1e-6:   # the vessel ends before the braid does
-                raise OutOfDeviceRange("vessel end", f"{e}; the vessel ends {placement.path.length - placement.s_start:.1f} mm "
-                                                     f"past the stent start") from e
-            raise
-        # Wires run between envelope grid points, so at a sharp aneurysm rim they can cut the wall; touching
-        # exactly also cuts off fluid pockets in the solid.
-        braid = finish_braid(braid, field, dev)
-        lap("braid")
-        stent = stent_mesh(braid, dev)
-        write_combined(run_dir / "combined.vtm", vessel.surface, stent)
-        fluid, fluid_error = None, None
-        try:
-            fluid = fluid_solid(vessel.capped, braid, dev)
-            metrics["fluid"] = {"dropped_pockets": int(fluid.field_data["dropped_pockets"][0]),
-                                "dropped_pocket_volume": float(fluid.field_data["dropped_pocket_volume"][0])}
-            fluid.save(run_dir / "fluid.stl")
-        except FluidError as e:
-            fluid_error = str(e)
-        lap("export")
-        checks = [check_no_penetration(braid, field, dev), check_apposition(braid, field, dev, labels, envelope_points=res.points),
-                  check_wire_lengths(braid, dev), check_spacing(braid), check_kinks(braid, dev), check_converged(res),
-                  check_outputs(stent, fluid, fluid_error), check_aneurysm_opening(labels)]
-        metrics["checks"] = [asdict(c) for c in checks]
-        metrics["coverage"] = metal_coverage(braid, res.points, labels, dev)
-        lap("checks")
-        passed = all(c.passed for c in checks)
+        metrics["device"] = asdict(placement.device)
+        metrics["placement"] = placement_metrics(placement)
+        timings["place"] = round(time.time() - t, 3)
+        dep = deploy_placement(vessel, placement)
+        t = time.time()
+        write_outputs(run_dir, vessel, dep)
+        timings.update(dep.timings)
+        timings["export"] = round(dep.timings.get("export", 0.0) + time.time() - t, 3)
+        metrics.update(dep.metrics())
+        passed = dep.passed
         category = "passed" if passed else "failed"
     except OutOfDeviceRange as e:
         category, passed = "out_of_device_range", False
