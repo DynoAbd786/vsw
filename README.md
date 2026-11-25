@@ -23,28 +23,35 @@ Stenting Workflow), which stalled at fitting the stent to the wall.
 5. **Outputs** in `runs/<case>/<run>/`: `combined.vtm` (vessel + stent), `fluid.stl` (sealed solid,
    manifold3d), `metrics.json` (checks, metal coverage over the opening, timings, versions),
    `centreline.vtp`, `placement.json`, `frames/envelope.npz` (expansion replay).
-6. **Checks:** no wire through the wall (≤ 5 µm), wires against the wall outside openings (≤ 0.1 mm),
-   each wire within 1% of its design length, even spacing (largest / median gap ≤ 1.5), expansion
-   converged, outputs watertight and manifold with one solid.
+6. **Checks:** no part of any wire through the wall (≤ 5 µm, sampled every 2 µm), wires against the
+   wall outside openings (≤ 0.1 mm; rings floating in a too-wide vessel count as not touching), each
+   wire within 1% of its design length, even spacing (largest / median gap ≤ 1.5), the stent crosses
+   the aneurysm opening, expansion converged, outputs watertight and manifold with one solid.
 
-## Results on the Aneurisk set (103 vessels)
+## Results on the Aneurisk set (103 files)
 
-**passed 44 / total 103 (43%)** — every vessel counts; none are dropped.
+**passed 16 / total 103 (16%)** — every file in the folder counts; none are dropped.
 
 | category | count | what it means |
 |---|---|---|
-| passed | 44 | all checks pass |
-| failed | 13 | deployed, but a check fails: wire-to-wall contact in 11, the sealed solid in 3 (one both) |
+| passed | 16 | all checks pass |
+| failed | 41 | deployed, but a check fails: wire-to-wall contact in all 41 (sealed solid also in 2, no opening at the neck in 1) |
 | out of device range | 26 | parent vessel outside the 2.5–5.0 mm rated sizes (19), or the aneurysm too close to a vessel end (7) |
 | error | 20 | placement failed: no opening beside the aneurysm point (14), point more than 10 mm from any centreline (6) |
 
-- Median time per vessel, whole pipeline including VMTK: **5.5 s** (max 11.2 s) on an RTX 5090.
-- Metal coverage over the aneurysm opening (passed cases): median **28.6%**, range 16.6–44.4%.
+- **Main open problem:** the device diameter is chosen from the vessel 3 mm either side of the opening,
+  but even the shortest device deploys to 15–25 mm, so it often reaches wider vessel where whole rings
+  cannot touch the wall. Those rings are counted as malapposition (wires floating in the vessel), which
+  is why most deployed cases fail. Sizing over the whole deployed span is the next step.
+- Median time per vessel, whole pipeline including VMTK: **6.4 s** (max 11.7 s) on an RTX 5090.
+- Metal coverage over the aneurysm opening (passed cases): median **28.7%**, range 19.9–33.6%.
 - **The aneurysm points are unreviewed automatic guesses** (`data/aneurisk_points.csv`, `source=guess`):
   the wall point that bulges furthest beyond the local centreline radius. Some are on the wrong place,
   which explains most of the placement errors, and a passed case means the stent deployed correctly
   where it was placed, not that the guess was right. `vsw points` renders a picture per vessel for
   review; corrected rows should be marked `checked` or `override`.
+- **Duplicates:** four Aneurisk pairs are byte-identical files (0028a/b, 0057a/b, 0074a/b, 0088a/b) with
+  the same guessed point, so those geometries count twice (0074a and 0074b are both among the passes).
 
 Full table: [docs/results/aneurisk-report.md](docs/results/aneurisk-report.md).
 
