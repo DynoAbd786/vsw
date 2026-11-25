@@ -95,3 +95,22 @@ def test_aneurysm_opening_check():
     from vsw.checks import check_aneurysm_opening
     assert not check_aneurysm_opening(np.zeros((5, 8), np.int8)).passed
     assert check_aneurysm_opening(np.full((5, 8), ANEURYSM_OPENING, np.int8)).passed
+
+
+def test_gaps_right_next_to_an_opening_are_not_scored(cyl_base):
+    # wires lift off a little at the rim of an opening; only gaps further than 0.5 mm from it count
+    b, f, dev, labels, pts, _ = cyl_base
+    lab = labels.copy()
+    lab[300:320, 0:6] = ANEURYSM_OPENING                       # a small opening patch around z≈20, v≈0
+    patch = pts[300:320, 0:6].reshape(-1, 3)
+    for dist, expect in [(0.3, True), (1.5, False)]:
+        bb = _fresh(b)
+        best = None
+        for wi, w in enumerate(bb.wires):                      # the wire vertex closest to `dist` from the opening
+            d = np.min(np.linalg.norm(w[:, None, :] - patch[None], axis=2), axis=1)
+            k = int(np.argmin(np.abs(d - dist)))
+            if best is None or abs(d[k] - dist) < best[0]:
+                best = (abs(d[k] - dist), wi, k)
+        _, wi, k = best
+        bb.wires[wi][k, :2] *= 0.9                             # lift it 0.2 mm off the wall
+        assert check_apposition(bb, f, dev, lab, envelope_points=pts).passed is expect

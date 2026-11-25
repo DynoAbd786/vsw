@@ -125,3 +125,25 @@ def side_aneurysm_with_near_branch() -> pv.PolyData:
     return _implicit(lambda p: np.minimum.reduce([_tube_sdf(p, r), _sphere_sdf(p, (0, 4.0, 0), 3.0), branch(p)]),
                      (-3.5, -r - 0.5, -h - 0.5), (3.5, 9.5, h + 0.5),
                      [((0, 0, 1), (0, 0, h)), ((0, 0, -1), (0, 0, -h)), ((0, 1, 0), (0, 9.0, 0))])
+
+
+def _profile_tube_sdf(p, radius_of_z):
+    return np.hypot(p[:, 0], p[:, 1]) - radius_of_z(p[:, 2])
+
+
+def side_aneurysm_tapered(r: float = 2.0, r_narrow: float = 0.9) -> pv.PolyData:
+    """side_aneurysm() whose vessel narrows from r to r_narrow between z=5.0 and z=5.6: no single device
+    fits both ends."""
+    rz = lambda z: np.interp(z, [5.0, 5.6], [r, r_narrow])
+    h = 18.0
+    return _implicit(lambda p: np.minimum(_profile_tube_sdf(p, rz), _sphere_sdf(p, (0, 4.0, 0), 3.0)),
+                     (-3.5, -r - 0.5, -h - 0.5), (3.5, 7.5, h + 0.5),
+                     [((0, 0, 1), (0, 0, h)), ((0, 0, -1), (0, 0, -h))])
+
+
+def fusiform() -> pv.PolyData:
+    """Tube r=2 with a fusiform bulge (sphere r=3.5 on the axis at z=0): whole rings open under the neck."""
+    h = 18.0
+    return _implicit(lambda p: np.minimum(_tube_sdf(p, 2.0), _sphere_sdf(p, (0, 0, 0), 3.5)),
+                     (-4.0, -4.0, -h - 0.5), (4.0, 4.0, h + 0.5),
+                     [((0, 0, 1), (0, 0, h)), ((0, 0, -1), (0, 0, -h))])

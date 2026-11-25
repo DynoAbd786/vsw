@@ -69,3 +69,26 @@ def test_aneurisk_0012_neck_next_to_anchor(data_dir):
     i, s_a = locate_anchor(v, a)
     s0, s1 = estimate_neck_span(v, v.paths[i], a, s_a)
     assert s1 - s0 > 1.0   # (the vessel is 2.08 mm wide here, so full placement is out of device range)
+
+
+@pytest.mark.vmtk
+@pytest.mark.data
+def test_device_sized_over_the_whole_stent(data_dir):
+    # Aneurisk 0065: sized only next to the neck it got a 2.5 mm device, but the stent reaches vessel
+    # about 2.9 mm wide, where its rings floated
+    from vsw.vessel import load_surface
+    v = prepare_vessel(load_surface(data_dir / "models/0065.vtp"))
+    import csv
+    row = next(r for r in csv.DictReader(open("data/aneurisk_points.csv")) if r["case_id"] == "0065")
+    p = plan_placement(v, np.array([float(row[k]) for k in "xyz"]))
+    covered = (p.path.s >= p.s_start) & (p.path.s <= p.s_end)
+    assert p.device.diameter >= 2 * p.path.radius[covered].max() - 1e-9
+
+
+@pytest.mark.vmtk
+def test_too_much_taper_is_out_of_range():
+    from shapes import side_aneurysm_tapered
+    v = prepare_vessel(side_aneurysm_tapered(), inlet_near=np.array([0, 0, -18]))
+    with pytest.raises(OutOfDeviceRange) as e:
+        plan_placement(v, np.array([0, 7.0, 0]))
+    assert e.value.reason == "taper"

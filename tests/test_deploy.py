@@ -102,3 +102,27 @@ def test_dense_wires_do_not_cut_the_rim(side_vessel):
     b = finish_braid(lay_braid(r.points, env.u, dev, 12.0), f, dev)
     d, _ = f.signed_distance(_dense_wires(b, 0.002))
     assert d.max() + dev.wire_radius <= 0.005
+
+
+def test_open_rings_under_a_wide_neck_are_the_aneurysm():
+    # 0063-like: under a fusiform bulge whole rings are open; that is the aneurysm, not a floating stent
+    from shapes import fusiform
+    from vsw.vessel import prepare_vessel
+    v = prepare_vessel(fusiform(), inlet_near=np.array([0, 0, -18]))
+    dev = BraidedDevice(4.5, 12.0)
+    env, r = _run(v, dev, 12, 24)
+    neck = (env.u >= 15.5) & (env.u <= 20.5)
+    lab = classify_openings(r, np.array([0, 3.5, 0]), neck_rows=neck)
+    assert (lab[neck] == ANEURYSM_OPENING).mean() > 0.9
+
+
+def test_capped_within_reach_of_the_wall_is_contact(side_vessel):
+    # a device the same size as the vessel stops at its rated radius a few µm from the wall: that is wall
+    # contact, not an opening (the side_aneurysm shape has no branches)
+    dev = BraidedDevice(4.0, 10.0)
+    env, r = _run(side_vessel, dev, 12.66, 23.44)
+    neck = (env.u >= 15.8) & (env.u <= 20.3)
+    lab = classify_openings(r, np.array([0, 7.0, 0]), neck_rows=neck, field=WallField(side_vessel.capped),
+                            wire_radius=dev.wire_radius)
+    assert (lab == BRANCH_OPENING).sum() == 0
+    assert (lab == ANEURYSM_OPENING).any()

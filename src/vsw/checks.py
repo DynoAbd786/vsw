@@ -45,10 +45,17 @@ def check_aneurysm_opening(labels: np.ndarray) -> Check:
                  "" if n else "the stent crosses no opening at the aneurysm neck")
 
 
+OPENING_BAND = 0.5  # mm around an opening where wires may lift off its rim without counting
+
+
 def check_apposition(braid: Braid, field: WallField, device: BraidedDevice, labels: np.ndarray,
-                     limit: float = 0.1) -> Check:
+                     limit: float = 0.1, envelope_points: np.ndarray | None = None) -> Check:
     lab = _labels_at(braid, labels)
     on_wall = lab == WALL
+    if envelope_points is not None and (labels != WALL).any():
+        opening_pts = envelope_points[labels != WALL]
+        near, _ = cKDTree(opening_pts).query(_all_points(braid), distance_upper_bound=OPENING_BAND)
+        on_wall &= ~np.isfinite(near)
     if not on_wall.any():
         return Check("apposition", False, float("inf"), limit, "no wire touches the wall anywhere")
     d, _ = field.signed_distance(_all_points(braid)[on_wall])

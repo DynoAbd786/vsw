@@ -151,14 +151,27 @@ def expand(envelope: Envelope, field: WallField, device: BraidedDevice, max_step
 FLOATING_RING = 0.9  # a ring this fully capped is floating in a too-wide vessel, not crossing an opening
 
 
+REACH = 0.1  # mm: a capped point whose wall is this close counts as touching it (the apposition limit)
+
+
 def classify_openings(result: ExpansionResult, aneurysm_point: np.ndarray,
-                      neck_rows: np.ndarray | None = None) -> np.ndarray:
+                      neck_rows: np.ndarray | None = None, field: WallField | None = None,
+                      wire_radius: float = 0.0) -> np.ndarray:
     """WALL everywhere except CAPPED patches: the one nearest the aneurysm point among those overlapping
     `neck_rows` (all rows when None) is ANEURYSM_OPENING, the others BRANCH_OPENING. Rings that are almost
     entirely capped are floating in a vessel wider than the device and stay WALL, so apposition fails
     there. 4-neighbour components, wrapping around the stent."""
     capped = result.state == CAPPED
-    capped[capped.mean(axis=1) >= FLOATING_RING] = False
+    if field is not None and capped.any():
+        # stopped by the rated radius but within reach of the wall: that is contact, not an opening
+        d, _ = field.signed_distance(result.points[capped])
+        idx = np.argwhere(capped)
+        touching = (-d - wire_radius) <= REACH
+        capped[idx[touching, 0], idx[touching, 1]] = False
+    floating = capped.mean(axis=1) >= FLOATING_RING
+    if neck_rows is not None:
+        floating &= ~neck_rows   # under a wide or fusiform neck whole rings are legitimately open
+    capped[floating] = False
     lab, n = ndimage.label(capped)
     if n == 0:
         return np.full(capped.shape, WALL, np.int8)

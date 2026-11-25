@@ -131,7 +131,7 @@ def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, 
         field = WallField(vessel.capped)
         res = expand(env, field, dev)
         neck_rows = (env.u >= placement.neck_span[0]) & (env.u <= placement.neck_span[1])
-        labels = classify_openings(res, aneurysm_point, neck_rows=neck_rows)
+        labels = classify_openings(res, aneurysm_point, neck_rows=neck_rows, field=field, wire_radius=dev.wire_radius)
         (run_dir / "frames").mkdir(exist_ok=True)
         np.savez_compressed(run_dir / "frames" / "envelope.npz", frames=res.frames, state=res.state)
         metrics["openings"] = {"aneurysm_cells": int((labels == ANEURYSM_OPENING).sum()),
@@ -160,7 +160,7 @@ def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, 
         except FluidError as e:
             fluid_error = str(e)
         lap("export")
-        checks = [check_no_penetration(braid, field, dev), check_apposition(braid, field, dev, labels),
+        checks = [check_no_penetration(braid, field, dev), check_apposition(braid, field, dev, labels, envelope_points=res.points),
                   check_wire_lengths(braid, dev), check_spacing(braid), check_converged(res),
                   check_outputs(stent, fluid, fluid_error), check_aneurysm_opening(labels)]
         metrics["checks"] = [asdict(c) for c in checks]
