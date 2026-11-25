@@ -33,6 +33,12 @@ class MainWindow(QMainWindow):
         self.add_panel(Step.LOAD, self.load_panel)
         self.ends_panel = EndsPanel(self)
         self.add_panel(Step.ENDS, self.ends_panel)
+        from vsw.app.panels.aneurysm import AneurysmPanel
+        from vsw.app.panels.plan import PlanPanel
+        self.aneurysm_panel = AneurysmPanel(self)
+        self.add_panel(Step.ANEURYSM, self.aneurysm_panel)
+        self.plan_panel = PlanPanel(self)
+        self.add_panel(Step.PLAN, self.plan_panel)
         self.steps.currentRowChanged.connect(self.panels.setCurrentIndex)
         split = QSplitter(Qt.Horizontal)
         split.addWidget(self.steps)
@@ -88,12 +94,15 @@ class MainWindow(QMainWindow):
 
         def failed(error):
             self.busy = False
-            self.last_error = f"{type(error).__name__}: {error}"
-            self.refresh()
-            QMessageBox.warning(self, "vsw", str(error))
+            self.show_error(error)
 
         worker.run_job(self, fn, done, failed)
         return True
+
+    def show_error(self, error: Exception) -> None:
+        self.last_error = f"{type(error).__name__}: {error}"
+        self.refresh()
+        QMessageBox.warning(self, "vsw", str(error))
 
     def closeEvent(self, event):
         worker.wait_all()

@@ -16,12 +16,12 @@ def test_load_and_prepare_via_panels(qtbot, tmp_path):
     w = MainWindow(Session(), fv)
     qtbot.addWidget(w)
     w.load_panel.open_path(src)
-    qtbot.waitUntil(lambda: w.step_enabled(Step.ENDS), timeout=20000)
+    qtbot.waitUntil(lambda: w.step_enabled(Step.ENDS) and not w.busy, timeout=20000)
     assert fv.calls[0][0] == "show_vessel"
     assert w.ends_panel.row_count() == 2
     w.ends_panel.choose_inlet_near(np.array([0, 0, -18.0]))
     w.ends_panel.find_centrelines()
-    qtbot.waitUntil(lambda: w.step_enabled(Step.ANEURYSM), timeout=60000)
+    qtbot.waitUntil(lambda: w.step_enabled(Step.ANEURYSM) and not w.busy, timeout=60000)
     assert any(c[0] == "show_centrelines" for c in fv.calls)
     assert np.allclose(w.session.ends[w.session.inlet].centre[2], -18, atol=0.5)
 

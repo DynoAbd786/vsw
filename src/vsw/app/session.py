@@ -61,9 +61,12 @@ class Session:
 
     def load(self, path: str | Path, scale: float = 1.0) -> None:
         surface = load_surface(path, scale=scale)   # raises before anything changes
-        self.source_path, self.scale, self.surface = Path(path), scale, surface
-        self.ends = find_open_ends(surface)
+        ends = find_open_ends(surface)
+        # Runs on a worker thread while the window may read the session: publish the surface last, so
+        # completed() never reports a load whose ends are not ready yet.
         self._clear_from(Step.ENDS)
+        self.source_path, self.scale, self.ends = Path(path), scale, ends
+        self.surface = surface
 
     def prepare(self, inlet: int | None = None, seeds=None) -> None:
         if self.surface is None:
