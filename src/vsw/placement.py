@@ -193,7 +193,9 @@ def plan_placement(vessel: Vessel, aneurysm_point: np.ndarray, path_index: int |
         device = shortest(smallest_fitting(d_land, "at the landing zones"))
         for _ in range(8):
             a, b = span(device)
-            d_span = 2 * float(_radii(path, max(a, 0.0), min(b, path.length)).max())
+            # the vessel under the stent, excluding the neck, where the inscribed sphere grows into the sac
+            outside = (path.s >= max(a, 0.0)) & (path.s <= min(b, path.length)) & ((path.s < s0) | (path.s > s1))
+            d_span = 2 * float(path.radius[outside].max()) if outside.any() else d_land
             if d_span <= device.diameter + 1e-9:
                 break
             device = shortest(smallest_fitting(d_span, "under the stent"))

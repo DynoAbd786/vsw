@@ -92,3 +92,19 @@ def test_too_much_taper_is_out_of_range():
     with pytest.raises(OutOfDeviceRange) as e:
         plan_placement(v, np.array([0, 7.0, 0]))
     assert e.value.reason == "taper"
+
+
+@pytest.mark.vmtk
+@pytest.mark.data
+def test_sizing_ignores_the_vessel_under_the_neck(data_dir):
+    # Aneurisk 0063: under its wide neck the inscribed sphere grows to 6 mm; the device must be sized to
+    # the vessel, not the aneurysm (it may still be out of range for its 1 mm distal taper)
+    import csv
+    from vsw.vessel import load_surface
+    v = prepare_vessel(load_surface(data_dir / "models/0063.vtp"))
+    row = next(r for r in csv.DictReader(open("data/aneurisk_points.csv")) if r["case_id"] == "0063")
+    try:
+        p = plan_placement(v, np.array([float(row[k]) for k in "xyz"]))
+        assert p.device.diameter <= 5.0
+    except OutOfDeviceRange as e:
+        assert e.reason != "diameter", str(e)
