@@ -1,0 +1,133 @@
+"""The real 3D view: a pyvistaqt QtInteractor. It only draws; every number comes from the session."""
+from pathlib import Path
+
+import vsw.app  # noqa: F401  (chooses the Qt binding before pyvistaqt is imported)
+import numpy as np
+import pyvista as pv
+from PySide6.QtCore import QTimer
+
+VESSEL, STENT, OPENING = "#cfe0e3", "#e39a2d", "#d64545"
+
+
+class Viewer:
+    def __init__(self, parent=None):
+        from pyvistaqt import QtInteractor
+        self._qi = QtInteractor(parent)
+        self._qi.set_background("white")
+        self._actors: dict[str, object] = {}
+        self._vessel = None
+        self._timer: QTimer | None = None
+
+    def widget(self):
+        return self._qi
+
+    def layers(self) -> set[str]:
+        return set(self._actors)
+
+    def _put(self, name: str, actor) -> None:
+        self._drop(name)
+        self._actors[name] = actor
+
+    def _drop(self, *names: str) -> None:
+        for name in names:
+            if name in self._actors:
+                self._qi.remove_actor(self._actors.pop(name), render=False)
+
+    def show_vessel(self, surface) -> None:
+        self._drop("ends", "centrelines", "aneurysm", "plan", "envelope", "stent")
+        self._vessel = surface
+        self._put("vessel", self._qi.add_mesh(surface, color=VESSEL, opacity=0.35, smooth_shading=True,
+                                              pickable=True))
+        self._qi.reset_camera()
+
+    def show_ends(self, ends, inlet) -> None:
+        if not ends:
+            self._drop("ends")
+            return
+        pts = np.array([e.centre for e in ends])
+        labels = [("inlet " if i == inlet else "") + f"{i}: r {e.radius:.2f} mm" for i, e in enumerate(ends)]
+        self._put("ends", self._qi.add_point_labels(pts, labels, point_size=8, font_size=11,
+                                                    point_color="tab:green", shape_opacity=0.3))
+        self._qi.render()
+
+    def show_centrelines(self, centrelines) -> None:
+        self._put("centrelines", self._qi.add_mesh(centrelines, color="black", line_width=2, pickable=False))
+        self._qi.render()
+
+    def show_aneurysm(self, point) -> None:
+        if point is None:
+            self._drop("aneurysm")
+        else:
+            self._put("aneurysm", self._qi.add_mesh(pv.Sphere(radius=0.35, center=point), color="magenta",
+                                                    pickable=False))
+        self._qi.render()
+
+    def show_plan(self, placement) -> None:
+        self._drop("plan", "envelope", "stent")
+        if placement is not None:
+            path = placement.path
+            pts = np.array([path.point_at(s) for s in np.linspace(placement.s_start, placement.s_end, 120)])
+            tube = pv.Spline(pts, 240).tube(radius=placement.device.diameter / 2, n_sides=48, capping=False)
+            self._put("plan", self._qi.add_mesh(tube, color="tab:blue", opacity=0.3, pickable=False))
+        self._qi.render()
+
+    def _envelope_mesh(self, frame: np.ndarray) -> pv.StructuredGrid:
+        closed = np.concatenate([frame, frame[:, :1]], axis=1)
+        return pv.StructuredGrid(closed[..., 0], closed[..., 1], closed[..., 2])
+
+    def play_expansion(self, frames: np.ndarray, interval_ms: int = 30) -> None:
+        self._drop("plan", "stent")
+        if self._timer is not None:
+            self._timer.stop()
+        grid = self._envelope_mesh(frames[0])
+        self._put("envelope", self._qi.add_mesh(grid, color=STENT, opacity=0.6, pickable=False))
+        state = {"i": 0}
+
+        def step():
+            state["i"] += 1
+            if state["i"] >= len(frames):
+                self._timer.stop()
+                return
+            closed = np.concatenate([frames[state["i"]], frames[state["i"]][:, :1]], axis=1)
+            grid.points = closed.transpose(1, 0, 2).reshape(-1, 3)   # StructuredGrid point order: rows fastest
+            self._qi.render()
+
+        self._timer = QTimer(self._qi)
+        self._timer.timeout.connect(step)
+        self._timer.start(interval_ms)
+
+    def show_result(self, dep) -> None:
+        if self._timer is not None:
+            self._timer.stop()
+        self._drop("plan", "envelope")
+        stent = dep.stent.copy()
+        if self._vessel is not None:
+            stent = stent.compute_implicit_distance(self._vessel)
+            stent["gap to wall (mm)"] = np.abs(stent["implicit_distance"])
+        self._put("stent", self._qi.add_mesh(stent, scalars="gap to wall (mm)" if self._vessel is not None else None,
+                                             clim=[0, 0.5], cmap="turbo", color=STENT, smooth_shading=True,
+                                             pickable=False, scalar_bar_args={"title": "wire gap to wall (mm)"}))
+        self._qi.render()
+
+    def set_layer_visible(self, name: str, visible: bool) -> None:
+        if name == "gaps":
+            if "stent" in self._actors:
+                self._actors["stent"].mapper.scalar_visibility = visible
+        elif name in self._actors:
+            self._actors[name].SetVisibility(visible)
+        self._qi.render()
+
+    def enable_surface_pick(self, callback) -> None:
+        self._qi.enable_surface_point_picking(callback=lambda p: callback(np.asarray(p, float)), show_point=False,
+                                              show_message="Click a point on the vessel", left_clicking=True)
+
+    def disable_pick(self) -> None:
+        self._qi.disable_picking()
+
+    def screenshot(self, path: Path) -> None:
+        self._qi.screenshot(str(path))
+
+    def close(self) -> None:
+        if self._timer is not None:
+            self._timer.stop()
+        self._qi.close()

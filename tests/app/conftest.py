@@ -17,3 +17,24 @@ os.environ.setdefault("QT_API", "pyside6")
 def pytest_runtest_setup(item):
     if item.get_closest_marker("gui") and not GUI:
         pytest.skip("needs the real desktop: run with VSW_GUI=1")
+
+
+@pytest.fixture
+def prepared_window(qtbot, tmp_path):
+    """A window with side_aneurysm() loaded and its centrelines found through the panels."""
+    import numpy as np
+    from fake_viewer import FakeViewer
+    from shapes import side_aneurysm
+    from vsw.app.session import Session, Step
+    from vsw.app.window import MainWindow
+    src = tmp_path / "side.vtp"
+    side_aneurysm().save(src)
+    fv = FakeViewer()
+    w = MainWindow(Session(), fv)
+    qtbot.addWidget(w)
+    w.load_panel.open_path(src)
+    qtbot.waitUntil(lambda: w.step_enabled(Step.ENDS), timeout=20000)
+    w.ends_panel.choose_inlet_near(np.array([0, 0, -18.0]))
+    w.ends_panel.find_centrelines()
+    qtbot.waitUntil(lambda: w.step_enabled(Step.ANEURYSM), timeout=60000)
+    return w, fv

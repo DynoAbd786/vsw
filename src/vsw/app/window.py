@@ -27,6 +27,12 @@ class MainWindow(QMainWindow):
         self.panel_for: dict[Step, object] = {}
         for step in Step:
             self.add_panel(step, QLabel(STEP_TITLES[step]))
+        from vsw.app.panels.ends import EndsPanel
+        from vsw.app.panels.load import LoadPanel
+        self.load_panel = LoadPanel(self)
+        self.add_panel(Step.LOAD, self.load_panel)
+        self.ends_panel = EndsPanel(self)
+        self.add_panel(Step.ENDS, self.ends_panel)
         self.steps.currentRowChanged.connect(self.panels.setCurrentIndex)
         split = QSplitter(Qt.Horizontal)
         split.addWidget(self.steps)
