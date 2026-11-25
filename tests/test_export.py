@@ -1,0 +1,55 @@
+import numpy as np
+import pytest
+import pyvista as pv
+
+from conftest import cylinder_points, shift_z
+from vsw.braid import lay_braid
+from vsw.device import BraidedDevice
+from vsw.export import fluid_solid, mesh_report, stent_mesh, wire_tube, write_combined
+
+
+def test_wire_tube_closed_and_right_volume():
+    s = np.linspace(0, 1, 2000)
+    c = np.c_[np.cos(6 * np.pi * s), np.sin(6 * np.pi * s), -15 + 30 * s]
+    t = wire_tube(c, 0.015)
+    rep = mesh_report(t)
+    assert rep["open_edges"] == 0 and rep["manifold"] and rep["bodies"] == 1
+    length = np.linalg.norm(np.diff(c, axis=0), axis=1).sum()
+    assert rep["volume"] == pytest.approx(length * 4 * 0.015 ** 2 * np.sin(np.pi / 4), rel=0.02)
+
+
+@pytest.fixture(scope="module")
+def braid_in_tube():
+    dev = BraidedDevice(4.0, 20.0)
+    pts, u = cylinder_points(dev.rated_envelope_radius - 0.0006, 30.0)   # just inside the 128-gon facets
+    b = shift_z(lay_braid(pts, u, dev, 0.0), -10.0)                      # centre the 20 mm braid on z=0
+    vessel = pv.Cylinder(direction=(0, 0, 1), radius=2.0, height=40, resolution=128).triangulate()
+    return dev, b, vessel
+
+
+def test_fluid_solid_straight(braid_in_tube):
+    dev, b, vessel = braid_in_tube
+    f = fluid_solid(vessel, b, dev)
+    rep = mesh_report(f)
+    assert rep["open_edges"] == 0 and rep["manifold"] and rep["bodies"] == 1
+    wires_vol = sum(mesh_report(wire_tube(w, dev.wire_radius))["volume"] for w in b.wires)
+    assert vessel.volume - rep["volume"] == pytest.approx(wires_vol, rel=0.15)  # crossings overlap in the union
+
+
+def test_combined_has_two_blocks(braid_in_tube, tmp_path):
+    dev, b, vessel = braid_in_tube
+    stent = stent_mesh(b, dev)
+    assert mesh_report(stent)["open_edges"] == 0
+    write_combined(tmp_path / "combined.vtm", vessel, stent)
+    mb = pv.read(tmp_path / "combined.vtm")
+    assert list(mb.keys()) == ["vessel", "stent"]
+    assert mb["stent"].n_cells == stent.n_cells
+
+
+def test_cavity_is_not_a_second_body():
+    outer = pv.Cube(x_length=4, y_length=4, z_length=4).triangulate()
+    inner = pv.Cube(x_length=1, y_length=1, z_length=1).triangulate()
+    inner = pv.PolyData.from_regular_faces(inner.points, inner.faces.reshape(-1, 4)[:, :0:-1])  # inward-facing
+    rep = mesh_report(pv.merge([outer, inner], merge_points=False))
+    assert rep["bodies"] == 1
+    assert rep["volume"] == pytest.approx(64 - 1, rel=1e-6)

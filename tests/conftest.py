@@ -87,3 +87,10 @@ def cylinder_points(radius, length, du=0.05, n_v=96):
     th = 2 * np.pi * np.arange(n_v) / n_v
     pts = np.stack(np.broadcast_arrays(radius * np.cos(th)[None, :], radius * np.sin(th)[None, :], u[:, None]), axis=-1)
     return pts.astype(float), u
+
+
+def shift_z(braid, dz):
+    """Copy of a Braid moved along z."""
+    import dataclasses
+    import numpy as np
+    return dataclasses.replace(braid, wires=[w + np.array([0.0, 0.0, dz]) for w in braid.wires])
