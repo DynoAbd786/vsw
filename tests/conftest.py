@@ -35,3 +35,46 @@ def data_dir():
     if not (d / "models").is_dir():
         pytest.skip(f"Aneurisk data not found at {d} (set VSW_DATA)")
     return d
+
+
+# ---- shared helpers for later tasks -------------------------------------------------------------
+
+def fixed_placement(vessel, device, s_start, s_end, path_index=None, aneurysm_point=(0.0, 0.0, 0.0)):
+    """Placement built directly (no sizing). Default path: the one whose last point has the largest z."""
+    import numpy as np
+    from vsw.placement import Placement
+    if path_index is None:
+        path_index = int(np.argmax([p.points[-1][2] for p in vessel.paths]))
+    return Placement(path_index=path_index, path=vessel.paths[path_index], s_start=float(s_start),
+                     s_end=float(s_end), neck_span=(float(s_start), float(s_end)), device=device,
+                     aneurysm_point=np.asarray(aneurysm_point, float))
+
+
+def _prepared(make, inlet):
+    import numpy as np
+    from vsw.vessel import prepare_vessel
+    return prepare_vessel(make(), inlet_near=np.asarray(inlet, float))
+
+
+@pytest.fixture(scope="session")
+def straight_vessel():
+    from shapes import straight_tube
+    return _prepared(straight_tube, (0, 0, -30))
+
+
+@pytest.fixture(scope="session")
+def bent_vessel():
+    from shapes import bent_tube
+    return _prepared(bent_tube, (0, 0, -10))
+
+
+@pytest.fixture(scope="session")
+def side_vessel():
+    from shapes import side_aneurysm
+    return _prepared(side_aneurysm, (0, 0, -18))
+
+
+@pytest.fixture(scope="session")
+def sab_vessel():
+    from shapes import side_aneurysm_with_branch
+    return _prepared(side_aneurysm_with_branch, (0, 0, -18))
