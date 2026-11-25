@@ -119,7 +119,21 @@ def test_gaps_right_next_to_an_opening_are_not_scored(cyl_base):
 def test_kinked_wire_detected(cyl):
     from vsw.checks import check_kinks
     b, f, dev, _ = cyl
-    assert check_kinks(b).passed
+    assert check_kinks(b, dev).passed
     w = b.wires[7]
     w[201] = w[201] + np.array([0, 0, 0.3])                # a 0.3 mm jog along the axis
-    assert not check_kinks(b).passed
+    assert not check_kinks(b, dev).passed
+
+
+def test_kink_limit_comes_from_the_wire(cyl):
+    # the sharpest allowed bend follows from the wire: minimum bend radius = wire radius / max strain
+    import dataclasses
+    import math
+    from vsw.checks import check_kinks
+    b, f, dev, _ = cyl
+    assert dev.min_bend_radius == pytest.approx(0.015 / 0.08)
+    assert check_kinks(b, dev).limit == pytest.approx(math.degrees(0.1 / dev.min_bend_radius))   # ≈ 30.6°
+    thick = dataclasses.replace(dev, wire_diameter=0.060)
+    assert check_kinks(b, thick).limit == pytest.approx(check_kinks(b, dev).limit / 2)
+    stiff = dataclasses.replace(dev, max_wire_strain=0.04)
+    assert check_kinks(b, stiff).limit == pytest.approx(check_kinks(b, dev).limit / 2)

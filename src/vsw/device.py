@@ -13,10 +13,19 @@ class BraidedDevice:
     n_wires: int = 48
     wire_diameter: float = 0.030
     braid_angle_deg: float = 70.0  # wire angle to the axis at rated diameter
+    # Largest elastic bending strain the wire may take. 0.08 is an assumption (the recoverable strain usually
+    # quoted for superelastic nitinol); Pipeline wires are cobalt-chromium / platinum-tungsten and would be
+    # stiffer. Replace with the real alloy's value when known.
+    max_wire_strain: float = 0.08
 
     @property
     def wire_radius(self) -> float:
         return self.wire_diameter / 2
+
+    @property
+    def min_bend_radius(self) -> float:
+        """Tightest radius the wire centre line may bend to: wire radius / max strain."""
+        return self.wire_radius / self.max_wire_strain
 
     @property
     def rated_envelope_radius(self) -> float:

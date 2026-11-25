@@ -161,7 +161,7 @@ def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, 
             fluid_error = str(e)
         lap("export")
         checks = [check_no_penetration(braid, field, dev), check_apposition(braid, field, dev, labels, envelope_points=res.points),
-                  check_wire_lengths(braid, dev), check_spacing(braid), check_kinks(braid), check_converged(res),
+                  check_wire_lengths(braid, dev), check_spacing(braid), check_kinks(braid, dev), check_converged(res),
                   check_outputs(stent, fluid, fluid_error), check_aneurysm_opening(labels)]
         metrics["checks"] = [asdict(c) for c in checks]
         metrics["coverage"] = metal_coverage(braid, res.points, labels, dev)
