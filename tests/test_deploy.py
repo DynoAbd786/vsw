@@ -126,3 +126,29 @@ def test_capped_within_reach_of_the_wall_is_contact(side_vessel):
                             wire_radius=dev.wire_radius)
     assert (lab == BRANCH_OPENING).sum() == 0
     assert (lab == ANEURYSM_OPENING).any()
+
+
+def _ledge(points, centres):
+    """Largest radius jump between neighbouring envelope points (rows and columns)."""
+    r = np.linalg.norm(points - centres[:, None, :], axis=2)
+    return max(np.abs(np.diff(r, axis=0)).max(), np.abs(np.diff(r, axis=1)).max())
+
+
+def test_opening_is_bridged_without_a_ledge(side_vessel):
+    # the stent must not balloon to its rated radius over the neck and fold back at the rim
+    from vsw.deploy import bridge_openings
+    dev = BraidedDevice(4.5, 12.0)                       # rated radius well above the 2 mm vessel
+    env, r = _run(side_vessel, dev, 12, 24)
+    f = WallField(side_vessel.capped)
+    assert _ledge(r.points[40:-40], env.centres[40:-40]) > 0.1          # the ledge exists before
+    b = bridge_openings(r, env, f, dev)
+    assert _ledge(b.points[40:-40], env.centres[40:-40]) < 0.05
+    z = b.points[..., 2]
+    over_neck = (np.abs(z) < 1.0) & (b.points[..., 1] > 1.5)
+    rad = np.linalg.norm(b.points - env.centres[:, None, :], axis=2)[over_neck]
+    assert rad.max() < 2.1                                # spans the neck near the vessel radius
+    d, _ = f.signed_distance(b.points.reshape(-1, 3))
+    assert d.max() <= -dev.wire_radius + 0.002            # still inside the wall
+    lab = classify_openings(b, np.array([0, 7.0, 0]), neck_rows=(env.u >= 15.8) & (env.u <= 20.3), field=f,
+                            wire_radius=dev.wire_radius)
+    assert (lab == ANEURYSM_OPENING).any()                # the opening is still found

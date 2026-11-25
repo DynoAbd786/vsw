@@ -114,3 +114,12 @@ def test_gaps_right_next_to_an_opening_are_not_scored(cyl_base):
         _, wi, k = best
         bb.wires[wi][k, :2] *= 0.9                             # lift it 0.2 mm off the wall
         assert check_apposition(bb, f, dev, lab, envelope_points=pts).passed is expect
+
+
+def test_kinked_wire_detected(cyl):
+    from vsw.checks import check_kinks
+    b, f, dev, _ = cyl
+    assert check_kinks(b).passed
+    w = b.wires[7]
+    w[201] = w[201] + np.array([0, 0, 0.3])                # a 0.3 mm jog along the axis
+    assert not check_kinks(b).passed

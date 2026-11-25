@@ -94,6 +94,22 @@ def check_spacing(braid: Braid, n_samples: int = 50, limit: float = 1.5) -> Chec
     return Check("spacing", worst <= limit, worst, limit, "largest / median 3D gap between same-direction wires")
 
 
+def check_kinks(braid: Braid, step: float = 0.1, limit: float = 30.0) -> Check:
+    """Largest bend between consecutive 0.1 mm pieces of any wire (a smooth helix here bends about 3°)."""
+    worst = 0.0
+    for w in braid.wires:
+        seg = np.linalg.norm(np.diff(w, axis=0), axis=1)
+        s = np.r_[0.0, np.cumsum(seg)]
+        if s[-1] < 3 * step:
+            continue
+        q = np.stack([np.interp(np.arange(0, s[-1], step), s, w[:, k]) for k in range(3)], axis=1)
+        t = np.diff(q, axis=0)
+        t /= np.maximum(np.linalg.norm(t, axis=1), 1e-12)[:, None]
+        ang = np.degrees(np.arccos(np.clip((t[:-1] * t[1:]).sum(1), -1.0, 1.0)))
+        worst = max(worst, float(ang.max()) if len(ang) else 0.0)
+    return Check("kinks", worst <= limit, worst, limit, "largest bend between 0.1 mm pieces of a wire (degrees)")
+
+
 def check_converged(result: ExpansionResult, max_steps: int = 20000) -> Check:
     finite = bool(np.all(np.isfinite(result.points)))
     ok = result.converged and finite

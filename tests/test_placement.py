@@ -108,3 +108,13 @@ def test_sizing_ignores_the_vessel_under_the_neck(data_dir):
         assert p.device.diameter <= 5.0
     except OutOfDeviceRange as e:
         assert e.reason != "diameter", str(e)
+
+
+@pytest.mark.vmtk
+def test_moderate_taper_within_30_percent_is_allowed():
+    # Li et al. 2024 deployed braided devices up to 30% below their resting size; an end about 2.96 mm wide under a
+    # 4.0 mm device (26%) is fine, though more than 1.0 mm narrower
+    from shapes import side_aneurysm_tapered
+    v = prepare_vessel(side_aneurysm_tapered(r_narrow=1.3), inlet_near=np.array([0, 0, -18]))
+    p = plan_placement(v, np.array([0, 7.0, 0]))
+    assert p.device.diameter == 4.0

@@ -1,4 +1,5 @@
 """GPU expansion of the stent envelope (surface through the wire centres) against the vessel wall."""
+import dataclasses
 import time
 from dataclasses import dataclass
 
@@ -152,6 +153,63 @@ FLOATING_RING = 0.9  # a ring this fully capped is floating in a too-wide vessel
 
 
 REACH = 0.1  # mm: a capped point whose wall is this close counts as touching it (the apposition limit)
+
+
+SMOOTH_PASSES = 3
+RIM_CELLS = 3  # ~0.15 mm along the stent, ~0.35 mm around it
+
+
+def bridge_openings(result: ExpansionResult, envelope: Envelope, field: WallField,
+                    device: BraidedDevice) -> ExpansionResult:
+    """Span openings with a smooth surface instead of the rated-radius balloon.
+
+    Expanding every point on its own leaves the stent at its rated radius over an opening and pulled in to
+    the wall right next to it: a ledge at the rim that the braid then crumples over. A real braided tube is
+    stiff and spans the neck smoothly. Here the radius of every point not in wall contact is solved as a
+    harmonic surface from the wall-contact points around it (never beyond the rated radius), the whole
+    surface is lightly smoothed, and points are pushed back inside the wall."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.linalg import spsolve
+    P = result.points
+    n_u, n_v, _ = P.shape
+    C = envelope.centres[:, None, :]
+    T = envelope.tangents[:, None, :]
+    q = P - C
+    q = q - (q * T).sum(-1, keepdims=True) * T
+    r = np.linalg.norm(q, axis=-1)
+    dirs = q / np.maximum(r, 1e-12)[..., None]
+    # every point not in wall contact is re-solved (over the opening and the rim just under its edge);
+    # the contact points hold the surface
+    # ...and the contact points within RIM_CELLS of it, so the surface does not follow a sharp rim ridge
+    opening = result.state != CONTACT
+    if opening.any():
+        grown = np.pad(opening, ((0, 0), (RIM_CELLS, RIM_CELLS)), mode="wrap")
+        grown = ndimage.binary_dilation(grown, iterations=RIM_CELLS)[:, RIM_CELLS:-RIM_CELLS]
+        opening = grown
+    if opening.any() and not opening.all():
+        idx = -np.ones((n_u, n_v), int)
+        cells = np.argwhere(opening)
+        idx[opening] = np.arange(len(cells))
+        rows, cols, vals = [], [], []
+        rhs = np.zeros(len(cells))
+        for k, (i, j) in enumerate(cells):
+            nbrs = [(i, (j - 1) % n_v), (i, (j + 1) % n_v)] + [(ii, j) for ii in (i - 1, i + 1) if 0 <= ii < n_u]
+            rows.append(k); cols.append(k); vals.append(float(len(nbrs)))
+            for ii, jj in nbrs:
+                if opening[ii, jj]:
+                    rows.append(k); cols.append(idx[ii, jj]); vals.append(-1.0)
+                else:
+                    rhs[k] += r[ii, jj]
+        A = coo_matrix((vals, (rows, cols)), shape=(len(cells),) * 2).tocsr()
+        r = r.copy()
+        r[opening] = np.minimum(spsolve(A, rhs), device.rated_envelope_radius)
+    for _ in range(SMOOTH_PASSES):  # remove the roughness copied from the wall's facets
+        avg = (np.roll(r, 1, 1) + np.roll(r, -1, 1) + np.r_[r[:1], r[:-1]] + np.r_[r[1:], r[-1:]]) / 4
+        r = 0.5 * r + 0.5 * avg
+    new = C + r[..., None] * dirs
+    new = field.push_inside(new.reshape(-1, 3), device.wire_radius).reshape(n_u, n_v, 3)
+    frames = np.concatenate([result.frames, new[None].astype(np.float32)])
+    return dataclasses.replace(result, points=new, frames=frames)
 
 
 def classify_openings(result: ExpansionResult, aneurysm_point: np.ndarray,
