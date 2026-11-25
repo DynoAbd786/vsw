@@ -49,6 +49,48 @@ def _cmd_deploy(args) -> int:
     return EXIT[r.category]
 
 
+def _cmd_points(args) -> int:
+    import csv
+    from pathlib import Path
+
+    import pyvista as pv
+
+    from vsw.aneurysm import POINT_COLUMNS, guess_aneurysm_point
+    from vsw.batch import model_files
+    from vsw.vessel import load_surface, prepare_vessel
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    with open(out / "guesses.csv", "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(POINT_COLUMNS)
+        for path in model_files(Path(args.models_dir)):
+            case = path.stem
+            try:
+                v = prepare_vessel(load_surface(path))
+                p = guess_aneurysm_point(v)
+            except Exception as e:
+                print(f"{case}: no guess ({type(e).__name__}: {e})")
+                continue
+            w.writerow([case, *(f"{x:.4f}" for x in p), "guess", "", "", ""])
+            pl = pv.Plotter(off_screen=True, window_size=(800, 600))
+            pl.add_mesh(v.surface, color="lightgrey", opacity=0.6)
+            pl.add_mesh(pv.Sphere(radius=0.6, center=p), color="red")
+            pl.add_text(case, font_size=14)
+            pl.camera.focal_point = p
+            pl.screenshot(str(out / f"{case}.png"))
+            pl.close()
+            print(f"{case}: guess {np.round(p, 2).tolist()}")
+    return 0
+
+
+def _cmd_batch(args) -> int:
+    from vsw.batch import run_batch
+    r = run_batch(args.models_dir, args.points, args.out)
+    print(f"passed {r.counts['passed']} / total {r.total} ({r.pass_rate:.0%}); {r.counts}")
+    print(f"report: {args.out}/report.md")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="vsw", description="Virtual flow-diverter deployment")
     sub = p.add_subparsers(dest="command", required=True)
@@ -67,6 +109,15 @@ def build_parser() -> argparse.ArgumentParser:
     dp.add_argument("--scale", type=float, default=1.0, help="multiply coordinates (1000 for metres)")
     dp.add_argument("--out", default="runs", help="output folder")
     dp.set_defaults(func=_cmd_deploy)
+    pt = sub.add_parser("points", help="guess an aneurysm point per vessel and render a picture of each")
+    pt.add_argument("models_dir")
+    pt.add_argument("--out", required=True)
+    pt.set_defaults(func=_cmd_points)
+    b = sub.add_parser("batch", help="deploy into every vessel in a folder and write the pass-rate report")
+    b.add_argument("models_dir")
+    b.add_argument("--points", required=True, help="CSV: case_id,x,y,z,source,inlet_x,inlet_y,inlet_z")
+    b.add_argument("--out", default="runs")
+    b.set_defaults(func=_cmd_batch)
     return p
 
 
