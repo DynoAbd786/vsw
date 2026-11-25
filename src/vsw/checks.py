@@ -34,9 +34,15 @@ def _labels_at(braid: Braid, labels: np.ndarray) -> np.ndarray:
 
 
 def check_no_penetration(braid: Braid, field: WallField, device: BraidedDevice, tol: float = 0.005) -> Check:
-    d, _ = field.signed_distance(_all_points(braid))
+    d, _ = field.signed_distance(_dense_wires(braid, 0.002))   # between vertices too, every 2 µm
     value = float(d.max() + device.wire_radius)  # how far the wire surface pokes past the wall
-    return Check("no_penetration", value <= tol, value, tol, "max over wire points of wall distance + wire radius")
+    return Check("no_penetration", value <= tol, value, tol, "max along the wires (every 2 µm) of wall distance + wire radius")
+
+
+def check_aneurysm_opening(labels: np.ndarray) -> Check:
+    n = int((labels == ANEURYSM_OPENING).sum())
+    return Check("aneurysm_opening", n > 0, float(n), 1.0,
+                 "" if n else "the stent crosses no opening at the aneurysm neck")
 
 
 def check_apposition(braid: Braid, field: WallField, device: BraidedDevice, labels: np.ndarray,
@@ -44,7 +50,7 @@ def check_apposition(braid: Braid, field: WallField, device: BraidedDevice, labe
     lab = _labels_at(braid, labels)
     on_wall = lab == WALL
     if not on_wall.any():
-        return Check("apposition", True, 0.0, limit, "no wire lies over wall-contact regions")
+        return Check("apposition", False, float("inf"), limit, "no wire touches the wall anywhere")
     d, _ = field.signed_distance(_all_points(braid)[on_wall])
     gap = -d - device.wire_radius
     value = float(gap.max())

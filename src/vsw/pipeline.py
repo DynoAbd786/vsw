@@ -11,7 +11,7 @@ import numpy as np
 
 from vsw import __version__
 from vsw.braid import BraidError, lay_braid
-from vsw.checks import (check_apposition, check_converged, check_no_penetration, check_outputs, check_spacing,
+from vsw.checks import (check_aneurysm_opening, check_apposition, check_converged, check_no_penetration, check_outputs, check_spacing,
                         check_wire_lengths, metal_coverage)
 from vsw.deploy import ANEURYSM_OPENING, BRANCH_OPENING, classify_openings, expand, make_envelope
 from vsw.device import BraidedDevice
@@ -22,6 +22,37 @@ from vsw.vessel import load_surface, prepare_vessel
 
 
 WALL_CLEARANCE = 0.001  # mm between wire surface and wall
+REFINE_ROUNDS = 12
+
+
+def finish_braid(braid, field: WallField, device: BraidedDevice):
+    """Keep the whole wire, not just its vertices, a wire radius plus WALL_CLEARANCE inside the wall.
+    Vertices are pushed inside; then any segment whose midpoint comes too close gets that midpoint
+    inserted and pushed, repeatedly, so straight segments cannot cut a sharp rim."""
+    clear = device.wire_radius + WALL_CLEARANCE
+    wires, uvs = [], []
+    for w, uv in zip(braid.wires, braid.uv):
+        w = field.push_inside(w, clear)
+        uv = uv.copy()
+        ts = np.arange(1, 8) / 8.0
+        for _ in range(REFINE_ROUNDS):
+            a, b = w[:-1], w[1:]
+            samples = a[:, None, :] + ts[None, :, None] * (b - a)[:, None, :]          # 7 points per segment
+            d, _ = field.signed_distance(samples.reshape(-1, 3))
+            d = d.reshape(len(a), len(ts))
+            worst = d.argmax(axis=1)
+            bad = np.nonzero(d[np.arange(len(a)), worst] > -clear + 0.0005)[0]
+            if len(bad) == 0:
+                break
+            t = ts[worst[bad]]
+            new_pts = field.push_inside(samples[bad, worst[bad]], clear)
+            dv = (uv[bad + 1, 1] - uv[bad, 1] + np.pi) % (2 * np.pi) - np.pi
+            new_uv = np.c_[uv[bad, 0] + t * (uv[bad + 1, 0] - uv[bad, 0]), uv[bad, 1] + t * dv]
+            w = np.insert(w, bad + 1, new_pts, axis=0)
+            uv = np.insert(uv, bad + 1, new_uv, axis=0)
+        wires.append(w)
+        uvs.append(uv)
+    return replace(braid, wires=wires, uv=uvs)
 
 
 @dataclass
@@ -99,7 +130,8 @@ def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, 
         env = make_envelope(placement)
         field = WallField(vessel.capped)
         res = expand(env, field, dev)
-        labels = classify_openings(res, aneurysm_point)
+        neck_rows = (env.u >= placement.neck_span[0]) & (env.u <= placement.neck_span[1])
+        labels = classify_openings(res, aneurysm_point, neck_rows=neck_rows)
         (run_dir / "frames").mkdir(exist_ok=True)
         np.savez_compressed(run_dir / "frames" / "envelope.npz", frames=res.frames, state=res.state)
         metrics["openings"] = {"aneurysm_cells": int((labels == ANEURYSM_OPENING).sum()),
@@ -113,12 +145,9 @@ def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, 
                 raise OutOfDeviceRange("vessel end", f"{e}; the vessel ends {placement.path.length - placement.s_start:.1f} mm "
                                                      f"past the stent start") from e
             raise
-        # Wires run between envelope grid points, so at a sharp aneurysm rim they can cut the wall. Keep every
-        # wire point a wire radius plus 1 µm inside; touching exactly also cuts off fluid pockets in the solid.
-        sizes = [len(w) for w in braid.wires]
-        pushed = np.split(field.push_inside(np.concatenate(braid.wires), dev.wire_radius + WALL_CLEARANCE),
-                          np.cumsum(sizes)[:-1])
-        braid = replace(braid, wires=pushed)
+        # Wires run between envelope grid points, so at a sharp aneurysm rim they can cut the wall; touching
+        # exactly also cuts off fluid pockets in the solid.
+        braid = finish_braid(braid, field, dev)
         lap("braid")
         stent = stent_mesh(braid, dev)
         write_combined(run_dir / "combined.vtm", vessel.surface, stent)
@@ -133,7 +162,7 @@ def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, 
         lap("export")
         checks = [check_no_penetration(braid, field, dev), check_apposition(braid, field, dev, labels),
                   check_wire_lengths(braid, dev), check_spacing(braid), check_converged(res),
-                  check_outputs(stent, fluid, fluid_error)]
+                  check_outputs(stent, fluid, fluid_error), check_aneurysm_opening(labels)]
         metrics["checks"] = [asdict(c) for c in checks]
         metrics["coverage"] = metal_coverage(braid, res.points, labels, dev)
         lap("checks")
@@ -146,6 +175,8 @@ def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, 
         category, passed = "error", False
         metrics["error"] = f"{type(e).__name__}: {e}"
         metrics["traceback"] = traceback.format_exc()
+        if getattr(e, "worker_traceback", None):
+            metrics["worker_traceback"] = e.worker_traceback
     timings["total"] = round(time.time() - t_all, 3)
     metrics.update({"category": category, "passed": passed, "timings": timings, "versions": _versions()})
     (run_dir / "metrics.json").write_text(json.dumps(metrics, default=_json, indent=2))

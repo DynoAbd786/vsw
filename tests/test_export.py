@@ -67,3 +67,11 @@ def test_tiny_pockets_are_dropped_from_fluid():
     f = fluid_solid(capped, b, dev)
     assert mesh_report(f)["bodies"] == 1
     assert f.field_data["dropped_pocket_volume"][0] == pytest.approx(6.4e-8, rel=0.01)
+
+
+def test_tube_survives_a_zero_length_segment():
+    # review I5: a wire ending a hair past a ring collapses to a repeated point after float32
+    c = np.c_[np.zeros(50), np.zeros(50), np.linspace(0, 5, 50)]
+    c = np.r_[c, c[-1:]]
+    t = wire_tube(c, 0.015)
+    assert np.isfinite(t.points).all() and t.n_open_edges == 0

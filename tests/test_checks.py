@@ -83,3 +83,15 @@ def test_converged_and_outputs(cyl_base):
     assert check_outputs(stent_mesh(b, dev), fluid_solid(vessel, b, dev), None).passed
     bad = check_outputs(stent_mesh(b, dev), None, "boolean failed")
     assert not bad.passed and "boolean failed" in bad.detail
+
+
+def test_apposition_fails_when_no_wire_touches_the_wall(cyl):
+    b, f, dev, labels = cyl
+    assert not check_apposition(b, f, dev, np.full(labels.shape, 2, np.int8)).passed   # all "branch"
+
+
+
+def test_aneurysm_opening_check():
+    from vsw.checks import check_aneurysm_opening
+    assert not check_aneurysm_opening(np.zeros((5, 8), np.int8)).passed
+    assert check_aneurysm_opening(np.full((5, 8), ANEURYSM_OPENING, np.int8)).passed

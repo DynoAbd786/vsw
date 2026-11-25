@@ -55,7 +55,7 @@ class WallField:
         self._points = wp.array(np.asarray(tri.points, np.float32), dtype=wp.vec3, device=self.device)
         self._indices = wp.array(tri.faces.reshape(-1, 4)[:, 1:].ravel().astype(np.int32), dtype=int,
                                  device=self.device)
-        self.mesh = wp.Mesh(points=self._points, indices=self._indices)
+        self.mesh = wp.Mesh(points=self._points, indices=self._indices, support_winding_number=True)
 
     def push_inside(self, points: np.ndarray, clearance: float) -> np.ndarray:
         """Move any point closer than `clearance` to the wall (or outside it) to `clearance` inside."""

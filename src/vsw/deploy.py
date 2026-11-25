@@ -148,13 +148,20 @@ def expand(envelope: Envelope, field: WallField, device: BraidedDevice, max_step
                            steps=steps, seconds=time.time() - t0, frames=np.stack(frames))
 
 
-def classify_openings(result: ExpansionResult, aneurysm_point: np.ndarray) -> np.ndarray:
-    """WALL everywhere except CAPPED patches: the one nearest the aneurysm point is ANEURYSM_OPENING,
-    the others BRANCH_OPENING. 4-neighbour components, wrapping around the stent."""
+FLOATING_RING = 0.9  # a ring this fully capped is floating in a too-wide vessel, not crossing an opening
+
+
+def classify_openings(result: ExpansionResult, aneurysm_point: np.ndarray,
+                      neck_rows: np.ndarray | None = None) -> np.ndarray:
+    """WALL everywhere except CAPPED patches: the one nearest the aneurysm point among those overlapping
+    `neck_rows` (all rows when None) is ANEURYSM_OPENING, the others BRANCH_OPENING. Rings that are almost
+    entirely capped are floating in a vessel wider than the device and stay WALL, so apposition fails
+    there. 4-neighbour components, wrapping around the stent."""
     capped = result.state == CAPPED
+    capped[capped.mean(axis=1) >= FLOATING_RING] = False
     lab, n = ndimage.label(capped)
     if n == 0:
-        return np.zeros(capped.shape, np.int8)
+        return np.full(capped.shape, WALL, np.int8)
     # merge components across the seam between the last and first column
     parent = list(range(n + 1))
 
@@ -170,9 +177,13 @@ def classify_openings(result: ExpansionResult, aneurysm_point: np.ndarray) -> np
     roots = np.array([find(k) for k in range(n + 1)])
     lab = roots[lab]
     ids = [k for k in np.unique(lab) if k]
-    dist = {k: np.min(np.linalg.norm(result.points[lab == k] - aneurysm_point, axis=1)) for k in ids}
-    aneurysm = min(dist, key=dist.get)
+    if neck_rows is not None:
+        ids_neck = [k for k in ids if (lab[neck_rows] == k).any()]
+    else:
+        ids_neck = ids
     out = np.full(capped.shape, WALL, np.int8)
     out[capped] = BRANCH_OPENING
-    out[lab == aneurysm] = ANEURYSM_OPENING
+    if ids_neck:
+        dist = {k: np.min(np.linalg.norm(result.points[lab == k] - aneurysm_point, axis=1)) for k in ids_neck}
+        out[lab == min(dist, key=dist.get)] = ANEURYSM_OPENING
     return out

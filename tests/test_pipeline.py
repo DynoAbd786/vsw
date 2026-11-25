@@ -49,3 +49,13 @@ def test_error_never_raises(tmp_path, monkeypatch):
     side_aneurysm().save(src)
     r = deploy_case(src, np.array([0, 7.0, 0]), tmp_path)
     assert r.category == "error" and "setup_envs.sh" in r.metrics["error"]
+
+
+@pytest.mark.vmtk
+def test_worker_traceback_reaches_metrics(tmp_path):
+    # review I7: a VMTK failure keeps the worker's own traceback
+    tri = pv.PolyData.from_regular_faces(np.array([[0, 0, 0], [10, 0, 0], [0, 10, 0.0]]), np.array([[0, 1, 2]]))
+    src = tmp_path / "tri.vtp"
+    tri.save(src)
+    r = deploy_case(src, np.array([1.0, 1.0, 0]), tmp_path)
+    assert r.category == "error" and "no target seed points" in r.metrics["worker_traceback"]

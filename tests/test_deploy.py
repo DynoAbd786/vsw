@@ -67,3 +67,38 @@ def test_envelope_reaches_a_full_wire_length(straight_vessel):
     env = make_envelope(fixed_placement(straight_vessel, dev, 10, 20))
     path_len = straight_vessel.paths[0].length
     assert env.u[-1] >= min(path_len, 10 + dev.wire_length) - 0.06
+
+
+def test_floating_rings_are_not_openings(straight_vessel):
+    # review C1: a device narrower than the vessel caps whole rings away from any wall; that is a floating
+    # stent, not a branch opening, and must fail apposition
+    from vsw.checks import check_apposition
+    from vsw.braid import lay_braid
+    dev = BraidedDevice(3.5, 12.0)                     # rated 3.5 mm in a 4 mm vessel
+    env, r = _run(straight_vessel, dev, 20, 40)
+    lab = classify_openings(r, np.array([0, 2.0, 30.0]))
+    assert (lab == WALL).all()
+    b = lay_braid(r.points, env.u, dev, 20.0)
+    assert not check_apposition(b, WallField(straight_vessel.capped), dev, lab).passed
+
+
+def test_aneurysm_opening_must_overlap_the_neck(side_vessel):
+    # review I3: the patch nearest the point is only the aneurysm opening if it overlaps the neck span
+    dev = BraidedDevice(4.5, 12.0)
+    env, r = _run(side_vessel, dev, 12, 24)
+    far_rows = (env.u >= 3) & (env.u <= 6)             # a "neck span" nowhere near the sac (s≈15.8–20.2)
+    lab = classify_openings(r, np.array([0, 7.0, 0]), neck_rows=far_rows)
+    assert not (lab == ANEURYSM_OPENING).any()
+
+
+def test_dense_wires_do_not_cut_the_rim(side_vessel):
+    # review C2: between wire vertices the straight segments cut the reflex rim of the neck
+    from vsw.checks import _dense_wires
+    from vsw.pipeline import finish_braid
+    from vsw.braid import lay_braid
+    dev = BraidedDevice(4.0, 12.0)
+    env, r = _run(side_vessel, dev, 12, 24)
+    f = WallField(side_vessel.capped)
+    b = finish_braid(lay_braid(r.points, env.u, dev, 12.0), f, dev)
+    d, _ = f.signed_distance(_dense_wires(b, 0.002))
+    assert d.max() + dev.wire_radius <= 0.005

@@ -19,6 +19,8 @@ class FluidError(RuntimeError):
 def _tube_arrays(c: np.ndarray, r: float, n_sides: int) -> tuple[np.ndarray, np.ndarray]:
     """Closed tube around polyline c (M,3), parallel-transport frames, fan caps. Outward winding."""
     c = np.asarray(c, float)
+    keep = np.r_[True, np.linalg.norm(np.diff(c, axis=0), axis=1) > 1e-6]   # repeated points give NaN tangents
+    c = c[keep]
     t = np.gradient(c, axis=0)
     t /= np.linalg.norm(t, axis=1)[:, None]
     seed = np.array([0, 0, 1.0]) if abs(t[0][2]) < 0.9 else np.array([1.0, 0, 0])

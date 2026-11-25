@@ -22,3 +22,4 @@ def test_push_inside_enforces_clearance():
     assert d.max() <= -0.016 + 1e-4
     assert np.allclose(out[3], pts[3])                      # deep points untouched
     assert np.linalg.norm(out[0] - [1.984, 0, 0]) < 0.002   # pushed straight back along the wall normal
+
