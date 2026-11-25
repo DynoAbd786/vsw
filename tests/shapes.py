@@ -115,3 +115,13 @@ def side_aneurysm_with_branch() -> pv.PolyData:
                                                   _branch_sdf(p, -4.0, 0.8)]),
                      (-3.5, -r - 0.5, -h - 0.5), (xe + 0.5, 7.5, h + 0.5),
                      [((0, 0, 1), (0, 0, h)), ((0, 0, -1), (0, 0, -h)), ((1, 0, 0), (xe, 0, 0))])
+
+
+def side_aneurysm_with_near_branch() -> pv.PolyData:
+    """side_aneurysm() plus a thin r=0.5 branch leaving the tube at z=5 towards +y, ending at y=9. Its
+    centreline passes closer to the dome (0,7,0) than the parent vessel's does (real Aneurisk failure)."""
+    r, h = 2.0, 18.0
+    branch = lambda p: np.maximum(np.hypot(p[:, 0], p[:, 2] - 5.0) - 0.5, -p[:, 1])
+    return _implicit(lambda p: np.minimum.reduce([_tube_sdf(p, r), _sphere_sdf(p, (0, 4.0, 0), 3.0), branch(p)]),
+                     (-3.5, -r - 0.5, -h - 0.5), (3.5, 9.5, h + 0.5),
+                     [((0, 0, 1), (0, 0, h)), ((0, 0, -1), (0, 0, -h)), ((0, 1, 0), (0, 9.0, 0))])

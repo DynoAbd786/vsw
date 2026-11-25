@@ -44,3 +44,28 @@ def test_point_far_from_vessel():
     v = prepare_vessel(straight_tube(), inlet_near=np.array([0, 0, -30]))
     with pytest.raises(PlacementError, match="mm"):
         plan_placement(v, np.array([0, 25.0, 0]))
+
+
+@pytest.mark.vmtk
+def test_parent_chosen_over_branch_near_dome():
+    from shapes import side_aneurysm_with_near_branch
+    v = prepare_vessel(side_aneurysm_with_near_branch(), inlet_near=np.array([0, 0, -18]))
+    dome = np.array([0, 7.0, 0])
+    p = plan_placement(v, dome)
+    assert p.path.points[-1][2] == pytest.approx(18, abs=0.5)          # the parent, not the branch to y=9
+    assert p.neck_span[0] == pytest.approx(18 - 2.236, abs=0.3)
+    assert p.neck_span[1] == pytest.approx(18 + 2.236, abs=0.3)
+
+
+@pytest.mark.vmtk
+@pytest.mark.data
+def test_aneurisk_0012_neck_next_to_anchor(data_dir):
+    # the line-of-sight anchor sits at the rim, where the sideways ray grazes the wall (1.4 radii);
+    # the opening starts 0.5 mm upstream
+    from vsw.vessel import load_surface
+    v = prepare_vessel(load_surface(data_dir / "models/0012.vtp"))
+    from vsw.placement import estimate_neck_span, locate_anchor
+    a = np.array([53.3508, 37.7388, 33.0466])   # its guess in data/aneurisk_points.csv
+    i, s_a = locate_anchor(v, a)
+    s0, s1 = estimate_neck_span(v, v.paths[i], a, s_a)
+    assert s1 - s0 > 1.0   # (the vessel is 2.08 mm wide here, so full placement is out of device range)

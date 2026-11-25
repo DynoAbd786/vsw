@@ -10,6 +10,10 @@ from vsw.vessel import Path, Vessel
 MAX_POINT_DISTANCE = 10.0   # mm from the nearest path
 NECK_SEARCH = 15.0          # mm each side of the aneurysm's position along the path
 NECK_RATIO = 1.5            # ray hit distance / local radius above which the wall is "open"
+ANCHOR_STEP = 0.25          # mm between centreline points tested for line of sight to the aneurysm
+SIGHT_RANGE = 25.0          # mm; centreline points further from the aneurysm point are not tested
+VISIBILITY_MARGIN = 0.3     # mm short of the aneurysm point (it lies on the wall itself)
+NECK_SNAP = 3.0             # mm along the path to look for the opening when the anchor sits at its rim
 
 
 class PlacementError(ValueError):
@@ -33,39 +37,86 @@ class Placement:
     aneurysm_point: np.ndarray
 
 
-def choose_path(vessel: Vessel, aneurysm_point: np.ndarray, path_index: int | None = None) -> int:
-    if path_index is not None:
-        if not 0 <= path_index < len(vessel.paths):
-            raise PlacementError(f"path {path_index} does not exist (vessel has {len(vessel.paths)} paths)")
-        return path_index
+def _locator(vessel: Vessel) -> vtk.vtkOBBTree:
+    tree = vtk.vtkOBBTree()
+    tree.SetDataSet(vessel.surface)
+    tree.BuildLocator()
+    return tree
+
+
+def _visible(tree: vtk.vtkOBBTree, o: np.ndarray, target: np.ndarray) -> bool:
+    """True when the straight line from `o` to just short of `target` crosses no wall."""
+    d = target - o
+    L = np.linalg.norm(d)
+    if L < 1e-9:
+        return True
+    end = o + d * max(0.0, (L - VISIBILITY_MARGIN) / L)
+    hits = vtk.vtkPoints()
+    tree.IntersectWithLine(o, end, hits, None)
+    return hits.GetNumberOfPoints() == 0
+
+
+def locate_anchor(vessel: Vessel, aneurysm_point: np.ndarray, path_index: int | None = None,
+                  tree: vtk.vtkOBBTree | None = None) -> tuple[int, float]:
+    """(path index, arc length) of the centreline point the aneurysm hangs off.
+
+    The parent is the widest centreline that can see the aneurysm point through the lumen (the neck joins
+    the sac to the parent). The nearest centreline is often a thin branch running past the dome, which is
+    why distance alone failed on most Aneurisk vessels."""
+    if path_index is not None and not 0 <= path_index < len(vessel.paths):
+        raise PlacementError(f"path {path_index} does not exist (vessel has {len(vessel.paths)} paths)")
+    tree = tree or _locator(vessel)
     proj = [p.project(aneurysm_point) for p in vessel.paths]
-    dists = np.array([d for _, d in proj])
-    best = float(dists.min())
+    best = min(d for _, d in proj)
     if best > MAX_POINT_DISTANCE:
         raise PlacementError(f"the aneurysm point is {best:.1f} mm from the nearest centreline "
                              f"(limit {MAX_POINT_DISTANCE:.0f} mm); is it on this vessel?")
-    near = [i for i in range(len(proj)) if dists[i] <= best + 0.05]
+    cands = []  # (radius, -distance, path, s)
+    for i, p in enumerate(vessel.paths):
+        if path_index is not None and i != path_index:
+            continue
+        for s in np.arange(0.0, p.length, ANCHOR_STEP):
+            o = p.point_at(s)
+            dist = float(np.linalg.norm(aneurysm_point - o))
+            if dist <= SIGHT_RANGE and _visible(tree, o, aneurysm_point):
+                cands.append((p.radius_at(s), -dist, i, float(s)))
+    if not cands:  # nothing sees it: fall back to the nearest path
+        i = path_index if path_index is not None else int(np.argmin([d for _, d in proj]))
+        return i, proj[i][0]
+    r_max = max(c[0] for c in cands)
+    wide = [c for c in cands if c[0] >= 0.95 * r_max]
+    _, _, i, s = max(wide, key=lambda c: c[1])  # nearest among the widest
+    if path_index is None:
+        # paths sharing this point (common trunk): prefer the wider one downstream
+        o = vessel.paths[i].point_at(s)
+        sharing = [k for k, p in enumerate(vessel.paths) if p.project(o)[1] < 0.05]
 
-    def downstream_radius(i):
-        s, _ = proj[i]
-        p = vessel.paths[i]
-        return float(np.median(p.radius[p.s >= s])) if np.any(p.s >= s) else 0.0
+        def downstream_radius(k):
+            pk = vessel.paths[k]
+            sk = pk.project(o)[0]
+            return float(np.median(pk.radius[pk.s >= sk])) if np.any(pk.s >= sk) else 0.0
 
-    return max(near, key=downstream_radius)
+        i = max(sharing, key=downstream_radius)
+        s = vessel.paths[i].project(o)[0]
+    return i, s
 
 
-def estimate_neck_span(vessel: Vessel, path: Path, aneurysm_point: np.ndarray) -> tuple[float, float]:
+def choose_path(vessel: Vessel, aneurysm_point: np.ndarray, path_index: int | None = None) -> int:
+    return locate_anchor(vessel, aneurysm_point, path_index)[0]
+
+
+def estimate_neck_span(vessel: Vessel, path: Path, aneurysm_point: np.ndarray, s_a: float | None = None,
+                       tree: vtk.vtkOBBTree | None = None) -> tuple[float, float]:
     """Arc-length span along `path` where a ray towards the aneurysm leaves the vessel far away."""
-    s_a, _ = path.project(aneurysm_point)
+    if s_a is None:
+        s_a, _ = path.project(aneurysm_point)
     t = path.tangent_at(s_a)
     d = aneurysm_point - path.point_at(s_a)
     d = d - np.dot(d, t) * t
     if np.linalg.norm(d) < 1e-6:
         raise PlacementError("the aneurysm point lies on the centreline; click on the aneurysm wall")
     d /= np.linalg.norm(d)
-    tree = vtk.vtkOBBTree()
-    tree.SetDataSet(vessel.surface)
-    tree.BuildLocator()
+    tree = tree or _locator(vessel)
     ss = np.arange(max(0.0, s_a - NECK_SEARCH), min(path.length, s_a + NECK_SEARCH) + 1e-9, 0.1)
     opening = np.zeros(len(ss), bool)
     hits = vtk.vtkPoints()
@@ -81,7 +132,12 @@ def estimate_neck_span(vessel: Vessel, path: Path, aneurysm_point: np.ndarray) -
         opening[k] = h > NECK_RATIO * path.radius_at(s)
     ia = int(np.argmin(np.abs(ss - s_a)))
     if not opening[ia]:
-        raise PlacementError("no aneurysm opening found beside the path at the aneurysm point")
+        # the anchor can sit right at the rim, where the sideways ray grazes the wall: use the nearest
+        # open sample within NECK_SNAP
+        near = np.nonzero(opening & (np.abs(ss - s_a) <= NECK_SNAP))[0]
+        if len(near) == 0:
+            raise PlacementError("no aneurysm opening found beside the path at the aneurysm point")
+        ia = int(near[np.argmin(np.abs(ss[near] - s_a))])
     lo = ia
     while lo > 0 and opening[lo - 1]:
         lo -= 1
@@ -100,9 +156,10 @@ def plan_placement(vessel: Vessel, aneurysm_point: np.ndarray, path_index: int |
                    landing: float = 3.0, device: BraidedDevice | None = None,
                    centre_s: float | None = None) -> Placement:
     aneurysm_point = np.asarray(aneurysm_point, float)
-    i = choose_path(vessel, aneurysm_point, path_index)
+    tree = _locator(vessel)
+    i, s_a = locate_anchor(vessel, aneurysm_point, path_index, tree)
     path = vessel.paths[i]
-    s0, s1 = estimate_neck_span(vessel, path, aneurysm_point)
+    s0, s1 = estimate_neck_span(vessel, path, aneurysm_point, s_a, tree)
     r_env_vessel = float(np.median(_radii(path, s0 - landing, s1 + landing)))
     if device is None:
         d_land = 2 * float(max(_radii(path, s0 - landing, s0).max(), _radii(path, s1, s1 + landing).max()))
