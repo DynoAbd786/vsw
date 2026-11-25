@@ -32,7 +32,7 @@ def _signed_distance_kernel(mesh: wp.uint64, pts: wp.array(dtype=wp.vec3), d: wp
 def _push_inside_kernel(mesh: wp.uint64, pts: wp.array(dtype=wp.vec3), clearance: float):
     i = wp.tid()
     q = pts[i]
-    for _k in range(6):  # re-check: near a sharp ridge one push can land within reach of another face
+    for _k in range(12):  # re-check: near a sharp ridge one push can land within reach of another face
         w = wall_query(mesh, q, MAX_DIST)
         if w[3] <= -clearance:
             break

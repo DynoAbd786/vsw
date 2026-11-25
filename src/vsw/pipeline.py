@@ -11,9 +11,9 @@ import numpy as np
 
 from vsw import __version__
 from vsw.braid import BraidError, lay_braid
-from vsw.checks import (check_aneurysm_opening, check_apposition, check_converged, check_no_penetration, check_outputs, check_spacing,
+from vsw.checks import (check_aneurysm_opening, check_apposition, check_kinks, check_converged, check_no_penetration, check_outputs, check_spacing,
                         check_wire_lengths, metal_coverage)
-from vsw.deploy import ANEURYSM_OPENING, BRANCH_OPENING, classify_openings, expand, make_envelope
+from vsw.deploy import ANEURYSM_OPENING, BRANCH_OPENING, bridge_openings, classify_openings, expand, make_envelope
 from vsw.device import BraidedDevice
 from vsw.export import FluidError, fluid_solid, stent_mesh, write_combined
 from vsw.field import WallField
@@ -129,7 +129,7 @@ def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, 
         lap("place")
         env = make_envelope(placement)
         field = WallField(vessel.capped)
-        res = expand(env, field, dev)
+        res = bridge_openings(expand(env, field, dev), env, field, dev)
         neck_rows = (env.u >= placement.neck_span[0]) & (env.u <= placement.neck_span[1])
         labels = classify_openings(res, aneurysm_point, neck_rows=neck_rows, field=field, wire_radius=dev.wire_radius)
         (run_dir / "frames").mkdir(exist_ok=True)
@@ -161,7 +161,7 @@ def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, 
             fluid_error = str(e)
         lap("export")
         checks = [check_no_penetration(braid, field, dev), check_apposition(braid, field, dev, labels, envelope_points=res.points),
-                  check_wire_lengths(braid, dev), check_spacing(braid), check_converged(res),
+                  check_wire_lengths(braid, dev), check_spacing(braid), check_kinks(braid), check_converged(res),
                   check_outputs(stent, fluid, fluid_error), check_aneurysm_opening(labels)]
         metrics["checks"] = [asdict(c) for c in checks]
         metrics["coverage"] = metal_coverage(braid, res.points, labels, dev)

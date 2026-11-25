@@ -13,7 +13,9 @@ NECK_RATIO = 1.5            # ray hit distance / local radius above which the wa
 ANCHOR_STEP = 0.25          # mm between centreline points tested for line of sight to the aneurysm
 SIGHT_RANGE = 25.0          # mm; centreline points further from the aneurysm point are not tested
 VISIBILITY_MARGIN = 0.3     # mm short of the aneurysm point (it lies on the wall itself)
-MAX_OVERSIZE = 1.0          # mm a device may exceed the vessel at either stent end (my call, Pipeline-like range)
+MAX_COMPRESSION = 0.30      # a stent end may be at most 30% narrower than the device (Li et al. 2024 deployed
+                            # braided devices up to 30% below resting size; the Pipeline IFU gives no taper limit)
+MIN_VESSEL = 2.0            # mm; smallest parent vessel in the Pipeline's labelled range (2.0–5.0 mm)
 END_ZONE = 1.0              # mm at each stent end over which the end diameter is averaged
 NECK_SNAP = 3.0             # mm along the path to look for the opening when the anchor sits at its rim
 
@@ -172,9 +174,9 @@ def plan_placement(vessel: Vessel, aneurysm_point: np.ndarray, path_index: int |
 
     def smallest_fitting(d_needed, what):
         fits = [d for d in RATED_DIAMETERS if d >= d_needed - 1e-9]
-        if not fits or d_needed < RATED_DIAMETERS[0] - 0.25:
-            raise OutOfDeviceRange("diameter", f"parent vessel is {d_needed:.2f} mm wide {what}; "
-                                               f"rated sizes are {RATED_DIAMETERS[0]}–{RATED_DIAMETERS[-1]} mm")
+        if not fits or d_needed < MIN_VESSEL:
+            raise OutOfDeviceRange("diameter", f"parent vessel is {d_needed:.2f} mm wide {what}; devices treat "
+                                               f"{MIN_VESSEL}–{RATED_DIAMETERS[-1]} mm vessels")
         return fits[0]
 
     def shortest(diameter):
@@ -205,9 +207,9 @@ def plan_placement(vessel: Vessel, aneurysm_point: np.ndarray, path_index: int |
                                              f"{path.length:.1f} mm path; the aneurysm is too close to a vessel end")
     d_ends = [2 * float(_radii(path, s_start, s_start + END_ZONE).mean()),
               2 * float(_radii(path, s_end - END_ZONE, s_end).mean())]
-    if min(d_ends) < device.diameter - MAX_OVERSIZE:
+    if min(d_ends) < (1 - MAX_COMPRESSION) * device.diameter:
         raise OutOfDeviceRange("taper", f"the vessel tapers to {min(d_ends):.2f} mm at a stent end, more than "
-                                        f"{MAX_OVERSIZE} mm below the {device.diameter} mm device that the widest part "
-                                        f"needs; no single device fits")
+                                        f"{MAX_COMPRESSION:.0%} below the {device.diameter} mm device that the widest "
+                                        f"part needs; no single device fits")
     return Placement(path_index=i, path=path, s_start=s_start, s_end=s_end, neck_span=(s0, s1), device=device,
                      aneurysm_point=aneurysm_point)
