@@ -36,7 +36,7 @@ Stenting Workflow), which stalled at fitting the stent to the wall.
 | passed | 44 | all checks pass |
 | failed | 13 | deployed, but a check fails: wire-to-wall contact in 11, the sealed solid in 3 (one both) |
 | out of device range | 26 | parent vessel outside the 2.5–5.0 mm rated sizes (19), or the aneurysm too close to a vessel end (7) |
-| error | 20 | placement failed: no opening beside the aneurysm point (15), point more than 10 mm from any centreline (5) |
+| error | 20 | placement failed: no opening beside the aneurysm point (14), point more than 10 mm from any centreline (6) |
 
 - Median time per vessel, whole pipeline including VMTK: **5.5 s** (max 11.2 s) on an RTX 5090.
 - Metal coverage over the aneurysm opening (passed cases): median **28.6%**, range 16.6–44.4%.
