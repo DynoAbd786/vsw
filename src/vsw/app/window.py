@@ -39,6 +39,15 @@ class MainWindow(QMainWindow):
         self.add_panel(Step.ANEURYSM, self.aneurysm_panel)
         self.plan_panel = PlanPanel(self)
         self.add_panel(Step.PLAN, self.plan_panel)
+        from vsw.app.panels.deploy import DeployPanel
+        from vsw.app.panels.export import ExportPanel
+        from vsw.app.panels.inspect import InspectPanel
+        self.deploy_panel = DeployPanel(self)
+        self.add_panel(Step.DEPLOY, self.deploy_panel)
+        self.inspect_panel = InspectPanel(self)
+        self.add_panel(Step.INSPECT, self.inspect_panel)
+        self.export_panel = ExportPanel(self)
+        self.add_panel(Step.EXPORT, self.export_panel)
         self.steps.currentRowChanged.connect(self.panels.setCurrentIndex)
         split = QSplitter(Qt.Horizontal)
         split.addWidget(self.steps)
