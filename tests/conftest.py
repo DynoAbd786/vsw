@@ -78,3 +78,12 @@ def side_vessel():
 def sab_vessel():
     from shapes import side_aneurysm_with_branch
     return _prepared(side_aneurysm_with_branch, (0, 0, -18))
+
+
+def cylinder_points(radius, length, du=0.05, n_v=96):
+    """Analytic envelope: rows along z from 0 to `length`. Returns (points (n_u,n_v,3), u (n_u,))."""
+    import numpy as np
+    u = np.linspace(0.0, length, int(round(length / du)) + 1)
+    th = 2 * np.pi * np.arange(n_v) / n_v
+    pts = np.stack(np.broadcast_arrays(radius * np.cos(th)[None, :], radius * np.sin(th)[None, :], u[:, None]), axis=-1)
+    return pts.astype(float), u
