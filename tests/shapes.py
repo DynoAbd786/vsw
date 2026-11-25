@@ -1,4 +1,5 @@
-"""Synthetic vessel surfaces with known answers. All open-ended, triangulated, millimetres, z = vessel axis."""
+"""Synthetic vessel surfaces with known answers. All open-ended, triangulated, millimetres, z = vessel axis.
+Edges about 0.2 mm, points jittered by 0.01 mm (see _jitter)."""
 import numpy as np
 import pyvista as pv
 from scipy.sparse import coo_matrix
@@ -15,8 +16,16 @@ def count_boundary_loops(surface: pv.PolyData) -> int:
     return connected_components(g, directed=False)[0]
 
 
-def _swept_tube(centre: np.ndarray, r: float, n_around: int = 128) -> pv.PolyData:
-    """Open tube of radius r around polyline `centre` (N,3), parallel-transport frames."""
+def _jitter(s: pv.PolyData, sigma: float = 0.01) -> pv.PolyData:
+    """Deterministic 0.01 mm noise. Perfectly regular meshes make VMTK's Delaunay step degenerate
+    (263 s and a 1e150 mm radius on a regular tube); real scans are never this regular."""
+    s = s.copy()
+    s.points = s.points + np.random.default_rng(0).normal(0.0, sigma, s.points.shape)
+    return s
+
+
+def _swept_tube(centre: np.ndarray, r: float, n_around: int = 64, jitter: bool = True) -> pv.PolyData:
+    """Open tube of radius r around polyline `centre` (N,3), parallel-transport frames, jittered."""
     t = np.gradient(centre, axis=0)
     t /= np.linalg.norm(t, axis=1)[:, None]
     seed = np.array([1.0, 0, 0]) if abs(t[0][0]) < 0.9 else np.array([0, 1.0, 0])
@@ -32,10 +41,11 @@ def _swept_tube(centre: np.ndarray, r: float, n_around: int = 128) -> pv.PolyDat
     i, j = np.meshgrid(np.arange(n - 1), np.arange(n_around), indexing="ij")
     a0 = i * n_around + j; a1 = i * n_around + (j + 1) % n_around; b0 = a0 + n_around; b1 = a1 + n_around
     tris = np.r_[np.c_[a0.ravel(), a1.ravel(), b0.ravel()], np.c_[a1.ravel(), b1.ravel(), b0.ravel()]]
-    return pv.PolyData.from_regular_faces(pts.reshape(-1, 3), tris).clean()
+    s = pv.PolyData.from_regular_faces(pts.reshape(-1, 3), tris).clean()
+    return _jitter(s) if jitter else s
 
 
-def _line(p0, p1, step=0.1):
+def _line(p0, p1, step=0.2):
     p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
     n = int(np.ceil(np.linalg.norm(p1 - p0) / step)) + 1
     return p0 + np.linspace(0, 1, n)[:, None] * (p1 - p0)
@@ -51,14 +61,14 @@ def wide_tube(r: float = 3.0, length: float = 60.0) -> pv.PolyData:
 
 def bent_tube(r: float = 1.8, bend_radius: float = 15.0, angle_deg: float = 90.0, straight: float = 10.0) -> pv.PolyData:
     a = _line([0, 0, -straight], [0, 0, 0])
-    phi = np.linspace(0, np.radians(angle_deg), int(np.ceil(bend_radius * np.radians(angle_deg) / 0.1)) + 1)
+    phi = np.linspace(0, np.radians(angle_deg), int(np.ceil(bend_radius * np.radians(angle_deg) / 0.2)) + 1)
     arc = np.c_[bend_radius - bend_radius * np.cos(phi), np.zeros_like(phi), bend_radius * np.sin(phi)]
     end_t = np.array([np.sin(phi[-1]), 0, np.cos(phi[-1])])
     b = _line(arc[-1], arc[-1] + straight * end_t)
     return _swept_tube(np.r_[a[:-1], arc, b[1:]], r)
 
 
-def _implicit(sdf, lo, hi, clips, spacing=0.08) -> pv.PolyData:
+def _implicit(sdf, lo, hi, clips, spacing=0.15) -> pv.PolyData:
     lo, hi = np.asarray(lo, float), np.asarray(hi, float)
     dims = np.ceil((hi - lo) / spacing).astype(int) + 1
     grid = pv.ImageData(dimensions=dims, spacing=(spacing,) * 3, origin=lo)
@@ -66,7 +76,7 @@ def _implicit(sdf, lo, hi, clips, spacing=0.08) -> pv.PolyData:
     s = grid.contour([0.0], scalars="sdf")
     for normal, origin in clips:  # keep the side opposite `normal`
         s = s.clip(normal=normal, origin=origin, invert=True)
-    return s.triangulate().clean()
+    return _jitter(s.triangulate().clean())
 
 
 def _tube_sdf(p, r):
