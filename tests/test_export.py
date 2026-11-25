@@ -53,3 +53,17 @@ def test_cavity_is_not_a_second_body():
     rep = mesh_report(pv.merge([outer, inner], merge_points=False))
     assert rep["bodies"] == 1
     assert rep["volume"] == pytest.approx(64 - 1, rel=1e-6)
+
+
+def test_tiny_pockets_are_dropped_from_fluid():
+    dev = BraidedDevice(4.0, 20.0)
+    big = pv.Cube(x_length=10, y_length=10, z_length=10).triangulate()
+    tiny = pv.Cube(center=(20, 0, 0), x_length=0.004, y_length=0.004, z_length=0.004).triangulate()  # 6.4e-8 mm³
+    capped = pv.merge([big, tiny], merge_points=False)
+    s = np.linspace(0, 1, 200)
+    wire = np.c_[np.zeros_like(s), np.zeros_like(s), -3 + 6 * s]
+    from vsw.braid import Braid
+    b = Braid(wires=[wire], uv=[np.zeros((200, 2))], direction=np.array([1]), design_length=6.0, u_start=0.0)
+    f = fluid_solid(capped, b, dev)
+    assert mesh_report(f)["bodies"] == 1
+    assert f.field_data["dropped_pocket_volume"][0] == pytest.approx(6.4e-8, rel=0.01)

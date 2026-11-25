@@ -1,0 +1,51 @@
+import json
+
+import numpy as np
+import pytest
+import pyvista as pv
+
+from shapes import side_aneurysm, side_aneurysm_with_branch
+from vsw.cli import main
+from vsw.pipeline import deploy_case
+
+
+@pytest.mark.vmtk
+def test_deploy_side_aneurysm_end_to_end(tmp_path):
+    src = tmp_path / "side.vtp"
+    side_aneurysm().save(src)
+    code = main(["deploy", str(src), "--aneurysm", "0,7,0", "--inlet-near", "0,0,-18", "--out", str(tmp_path / "runs")])
+    run = next((tmp_path / "runs" / "side").iterdir())
+    m = json.loads((run / "metrics.json").read_text())
+    assert code == 0, m
+    for f in ["combined.vtm", "fluid.stl", "centreline.vtp", "placement.json", "metrics.json", "frames/envelope.npz"]:
+        assert (run / f).exists(), f
+    assert m["category"] == "passed" and 0.2 < m["coverage"] < 0.4
+    assert pv.read(run / "fluid.stl").n_open_edges == 0
+
+
+@pytest.mark.vmtk
+def test_deploy_across_side_branch_passes(tmp_path):
+    src = tmp_path / "sab.vtp"
+    side_aneurysm_with_branch().save(src)
+    code = main(["deploy", str(src), "--aneurysm", "0,7,0", "--inlet-near", "0,0,-18",
+                 "--length", "14", "--diameter", "4.0", "--out", str(tmp_path / "runs")])
+    m = json.loads(next((tmp_path / "runs" / "sab").glob("*/metrics.json")).read_text())
+    assert code == 0, m
+    assert all(c["passed"] for c in m["checks"]) and m["openings"]["branch_cells"] > 0
+
+
+@pytest.mark.vmtk
+def test_out_of_range_category(tmp_path):
+    src = tmp_path / "wide.vtp"
+    side_aneurysm(r=3.0, sac_r=4.0, sac_offset=6.0).save(src)
+    assert main(["deploy", str(src), "--aneurysm", "0,10,0", "--inlet-near", "0,0,-18", "--out", str(tmp_path)]) == 2
+    m = json.loads(next((tmp_path / "wide").glob("*/metrics.json")).read_text())
+    assert m["category"] == "out_of_device_range"
+
+
+def test_error_never_raises(tmp_path, monkeypatch):
+    monkeypatch.setenv("VSW_VMTK_PYTHON", "/nonexistent/python")
+    src = tmp_path / "s.vtp"
+    side_aneurysm().save(src)
+    r = deploy_case(src, np.array([0, 7.0, 0]), tmp_path)
+    assert r.category == "error" and "setup_envs.sh" in r.metrics["error"]

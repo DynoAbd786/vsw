@@ -9,6 +9,9 @@ from vsw.braid import Braid
 from vsw.device import BraidedDevice
 
 
+MIN_POCKET_VOLUME = 1e-4  # mm³ (a ~46 µm cube); smaller separate fluid pieces are dropped
+
+
 class FluidError(RuntimeError):
     pass
 
@@ -77,21 +80,31 @@ def fluid_solid(capped: pv.PolyData, braid: Braid, device: BraidedDevice) -> pv.
     fluid = vessel - m3d.Manifold.batch_boolean(wires, m3d.OpType.Add)
     if fluid.status() != m3d.Error.NoError or fluid.is_empty():
         raise FluidError(f"the boolean subtraction failed (manifold3d status {fluid.status()})")
+    # Wire crossings pressed against the wall trap micron-sized fluid pockets; as separate solids they
+    # would break a flow mesh, so they are dropped and their total volume is recorded.
+    # decompose() also returns inner cavities (negative volume); only small positive pieces are pockets.
+    pockets = [m for m in fluid.decompose() if 0 < m.volume() < MIN_POCKET_VOLUME]
+    dropped = float(sum(m.volume() for m in pockets))
+    if pockets:
+        fluid = fluid - m3d.Manifold.batch_boolean(pockets, m3d.OpType.Add)
+    if fluid.is_empty():
+        raise FluidError("the fluid solid has no piece larger than the pocket threshold")
     mo = fluid.to_mesh()
-    return pv.PolyData.from_regular_faces(np.asarray(mo.vert_properties)[:, :3].astype(float),
-                                          np.asarray(mo.tri_verts))
-
-
-def _signed_volume(surface: pv.PolyData) -> float:
-    tri = surface.triangulate()
-    f = tri.faces.reshape(-1, 4)[:, 1:]
-    p = np.asarray(tri.points, float)
-    return float(np.einsum("ij,ij->i", p[f[:, 0]], np.cross(p[f[:, 1]], p[f[:, 2]])).sum() / 6.0)
+    out = pv.PolyData.from_regular_faces(np.asarray(mo.vert_properties)[:, :3].astype(float),
+                                         np.asarray(mo.tri_verts))
+    out.field_data["dropped_pocket_volume"] = np.array([dropped])
+    out.field_data["dropped_pockets"] = np.array([len(pockets)])
+    return out
 
 
 def mesh_report(mesh: pv.PolyData) -> dict:
     """`bodies` counts closed pieces enclosing positive volume, so an inner cavity surface (inward
     facing, negative volume) is part of its solid, not a second body. `volume` is the net volume."""
-    shells = [_signed_volume(b.extract_surface(algorithm="dataset_surface")) for b in mesh.split_bodies()]
+    tri = mesh.triangulate()
+    conn = tri.connectivity(extraction_mode="all")
+    f = conn.faces.reshape(-1, 4)[:, 1:]
+    p = np.asarray(conn.points, float)
+    six_v = np.einsum("ij,ij->i", p[f[:, 0]], np.cross(p[f[:, 1]], p[f[:, 2]]))
+    shells = np.bincount(np.asarray(conn.cell_data["RegionId"]), weights=six_v) / 6.0
     return {"open_edges": int(mesh.n_open_edges), "manifold": bool(mesh.is_manifold),
-            "bodies": int(sum(v > 0 for v in shells)), "volume": float(sum(shells))}
+            "bodies": int((shells > 0).sum()), "volume": float(shells.sum())}

@@ -1,0 +1,79 @@
+"""`vsw` command line."""
+import argparse
+import sys
+
+import numpy as np
+
+EXIT = {"passed": 0, "failed": 1, "out_of_device_range": 2, "error": 3}
+
+
+def _point(text: str) -> np.ndarray:
+    parts = [float(x) for x in text.split(",")]
+    if len(parts) != 3:
+        raise argparse.ArgumentTypeError(f"expected X,Y,Z, got {text!r}")
+    return np.array(parts)
+
+
+def _cmd_doctor(args) -> int:
+    from vsw.doctor import run_doctor
+    results = run_doctor()
+    for name, ok, detail in results:
+        print(f"{'ok ' if ok else 'BAD'}  {name:12s} {detail}")
+    return 0 if all(ok for _, ok, _ in results) else 1
+
+
+def _cmd_deploy(args) -> int:
+    from vsw.device import BraidedDevice
+    from vsw.pipeline import deploy_case
+    if (args.diameter is None) != (args.length is None):
+        print("give both --diameter and --length, or neither", file=sys.stderr)
+        return EXIT["error"]
+    device = BraidedDevice(args.diameter, args.length) if args.diameter is not None else None
+    seeds = None
+    if args.inlet_point is not None or args.outlet_point:
+        if args.inlet_point is None or not args.outlet_point:
+            print("--inlet-point needs at least one --outlet-point (and the other way round)", file=sys.stderr)
+            return EXIT["error"]
+        seeds = (args.inlet_point, args.outlet_point)
+    r = deploy_case(args.surface, args.aneurysm, args.out, inlet_near=args.inlet_near, path_index=args.path,
+                    device=device, scale=args.scale, seeds=seeds, centre_s=args.centre)
+    print(f"{r.case_id}: {r.category}")
+    for c in r.metrics.get("checks", []):
+        print(f"  {'ok  ' if c['passed'] else 'FAIL'} {c['name']:15s} {c['value']:.4g} (limit {c['limit']:.4g}) {c['detail']}")
+    if r.metrics.get("coverage") is not None:
+        print(f"  metal coverage over the opening: {r.metrics['coverage']:.1%}")
+    for key in ("out_of_range", "error"):
+        if key in r.metrics:
+            print(f"  {r.metrics[key] if key == 'error' else r.metrics[key]['message']}")
+    print(f"  results: {r.run_dir}")
+    return EXIT[r.category]
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="vsw", description="Virtual flow-diverter deployment")
+    sub = p.add_subparsers(dest="command", required=True)
+    d = sub.add_parser("doctor", help="check both environments")
+    d.set_defaults(func=_cmd_doctor)
+    dp = sub.add_parser("deploy", help="deploy a stent into one vessel surface")
+    dp.add_argument("surface")
+    dp.add_argument("--aneurysm", type=_point, required=True, help="a point on the aneurysm, X,Y,Z in mm")
+    dp.add_argument("--inlet-near", type=_point, help="pick the open end nearest this point as the inlet")
+    dp.add_argument("--inlet-point", type=_point, help="inlet seed for a surface with no open ends")
+    dp.add_argument("--outlet-point", type=_point, action="append", default=[], help="outlet seed (repeatable)")
+    dp.add_argument("--path", type=int, help="centreline path index to stent along")
+    dp.add_argument("--centre", type=float, help="centre of the stent, mm along the path")
+    dp.add_argument("--diameter", type=float, help="rated device diameter, mm")
+    dp.add_argument("--length", type=float, help="rated device length, mm")
+    dp.add_argument("--scale", type=float, default=1.0, help="multiply coordinates (1000 for metres)")
+    dp.add_argument("--out", default="runs", help="output folder")
+    dp.set_defaults(func=_cmd_deploy)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
