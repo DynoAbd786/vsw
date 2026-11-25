@@ -1,0 +1,85 @@
+import dataclasses
+
+import numpy as np
+import pytest
+import pyvista as pv
+
+from conftest import cylinder_points
+from vsw.braid import lay_braid
+from vsw.checks import (check_apposition, check_converged, check_no_penetration, check_outputs, check_spacing,
+                        check_wire_lengths, metal_coverage)
+from vsw.deploy import ANEURYSM_OPENING, WALL, ExpansionResult
+from vsw.device import BraidedDevice
+from vsw.export import fluid_solid, stent_mesh
+from vsw.field import WallField
+
+
+def _fresh(b):
+    return dataclasses.replace(b, wires=[w.copy() for w in b.wires])
+
+
+@pytest.fixture(scope="module")
+def cyl_base():
+    dev = BraidedDevice(4.0, 20.0)
+    pts, u = cylinder_points(dev.rated_envelope_radius - 0.0006, 30.0)
+    b = lay_braid(pts, u, dev, 5.0)                                     # braid on z ∈ [5, 25]
+    vessel = pv.Cylinder(center=(0, 0, 15), direction=(0, 0, 1), radius=2.0, height=40, resolution=128).triangulate()
+    return b, WallField(vessel), dev, np.full(pts.shape[:2], WALL, np.int8), pts, vessel
+
+
+@pytest.fixture
+def cyl(cyl_base):
+    b, f, dev, labels, _, _ = cyl_base
+    return _fresh(b), f, dev, labels
+
+
+def test_clean_braid_passes(cyl):
+    b, f, dev, labels = cyl
+    assert check_no_penetration(b, f, dev).passed
+    assert check_apposition(b, f, dev, labels).passed
+    assert check_wire_lengths(b, dev).passed and check_spacing(b).passed
+
+
+def test_penetration_detected(cyl):
+    b, f, dev, _ = cyl
+    b.wires[3][100] *= np.array([1.02, 1.02, 1.0])   # push one point ~0.04 mm out radially
+    c = check_no_penetration(b, f, dev)
+    assert not c.passed and c.value > 0.02
+
+
+def test_floating_wire_detected(cyl):
+    b, f, dev, labels = cyl
+    b.wires[5][:, :2] *= 0.85                          # whole wire pulled 0.3 mm inward
+    assert not check_apposition(b, f, dev, labels).passed
+
+
+def test_stretched_wire_detected(cyl):
+    b, f, dev, _ = cyl
+    b.wires[0] = b.wires[0] * np.array([1, 1, 1.2])   # +20 % axially ≈ +2.5 % wire length at 70°
+    assert not check_wire_lengths(b, dev).passed
+
+
+def test_bunched_wires_detected(cyl):
+    b, f, dev, _ = cyl
+    b.uv[1] = b.uv[1].copy(); b.uv[1][:, 1] = b.uv[0][:, 1] + 0.01   # wire 1 lies on top of wire 0
+    assert not check_spacing(b).passed
+
+
+def test_coverage_rated_cylinder(cyl_base):
+    b, _, dev, _, pts, _ = cyl_base
+    u = np.linspace(0, 30, pts.shape[0])
+    labels = np.where(((u >= 7) & (u <= 23))[:, None], ANEURYSM_OPENING, WALL).astype(np.int8)
+    labels = np.broadcast_to(labels, pts.shape[:2]).copy()
+    assert metal_coverage(b, pts, labels, dev) == pytest.approx(0.309, abs=0.03)
+    assert metal_coverage(b, pts, np.full(pts.shape[:2], WALL, np.int8), dev) is None
+
+
+def test_converged_and_outputs(cyl_base):
+    b, _, dev, _, pts, vessel = cyl_base
+    res = ExpansionResult(points=pts, state=np.zeros(pts.shape[:2], np.int8), converged=True, steps=300,
+                          seconds=0.1, frames=pts[None].astype(np.float32))
+    assert check_converged(res).passed
+    assert not check_converged(dataclasses.replace(res, converged=False)).passed
+    assert check_outputs(stent_mesh(b, dev), fluid_solid(vessel, b, dev), None).passed
+    bad = check_outputs(stent_mesh(b, dev), None, "boolean failed")
+    assert not bad.passed and "boolean failed" in bad.detail
