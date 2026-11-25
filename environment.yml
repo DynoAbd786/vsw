@@ -1,0 +1,21 @@
+# Main environment: everything except VMTK.
+# Create both environments with: bash scripts/setup_envs.sh
+name: vsw
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  # VTK >= 9.3 is needed for a native Wayland 3D window (VTK 9.2 can only draw into X11 windows),
+  # and PyVista >= 0.45 needs VTK >= 9.3.1. Both tested together on 2026-11-25.
+  - vtk=9.7.2
+  - pyvista=0.49
+  - pyvistaqt=0.14
+  # Qt6 via PySide6: pip's PyQt6 segfaulted on every exit next to conda's VTK.
+  - pyside6=6.12
+  - warp-lang=1.19
+  - scipy
+  - meshio
+  - pytest
+  - pip
+  # manifold3d is not on conda-forge; setup_envs.sh installs it with `pip install --no-deps`
+  # (its only dependency is numpy). Never install VTK or PyVista from pip: it would bring a second VTK.

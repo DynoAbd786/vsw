@@ -1,0 +1,107 @@
+"""Synthetic vessel surfaces with known answers. All open-ended, triangulated, millimetres, z = vessel axis."""
+import numpy as np
+import pyvista as pv
+from scipy.sparse import coo_matrix
+from scipy.sparse.csgraph import connected_components
+
+
+def count_boundary_loops(surface: pv.PolyData) -> int:
+    e = surface.extract_feature_edges(boundary_edges=True, feature_edges=False, manifold_edges=False,
+                                      non_manifold_edges=False)
+    if e.n_points == 0:
+        return 0
+    ln = e.lines.reshape(-1, 3)[:, 1:]
+    g = coo_matrix((np.ones(len(ln)), (ln[:, 0], ln[:, 1])), shape=(e.n_points,) * 2)
+    return connected_components(g, directed=False)[0]
+
+
+def _swept_tube(centre: np.ndarray, r: float, n_around: int = 128) -> pv.PolyData:
+    """Open tube of radius r around polyline `centre` (N,3), parallel-transport frames."""
+    t = np.gradient(centre, axis=0)
+    t /= np.linalg.norm(t, axis=1)[:, None]
+    seed = np.array([1.0, 0, 0]) if abs(t[0][0]) < 0.9 else np.array([0, 1.0, 0])
+    u = np.empty_like(centre)
+    u[0] = np.cross(t[0], seed); u[0] /= np.linalg.norm(u[0])
+    for i in range(1, len(centre)):
+        w = u[i - 1] - np.dot(u[i - 1], t[i]) * t[i]
+        u[i] = w / np.linalg.norm(w)
+    v = np.cross(t, u)
+    a = 2 * np.pi * np.arange(n_around) / n_around
+    pts = centre[:, None, :] + r * (np.cos(a)[None, :, None] * u[:, None, :] + np.sin(a)[None, :, None] * v[:, None, :])
+    n = len(centre)
+    i, j = np.meshgrid(np.arange(n - 1), np.arange(n_around), indexing="ij")
+    a0 = i * n_around + j; a1 = i * n_around + (j + 1) % n_around; b0 = a0 + n_around; b1 = a1 + n_around
+    tris = np.r_[np.c_[a0.ravel(), a1.ravel(), b0.ravel()], np.c_[a1.ravel(), b1.ravel(), b0.ravel()]]
+    return pv.PolyData.from_regular_faces(pts.reshape(-1, 3), tris).clean()
+
+
+def _line(p0, p1, step=0.1):
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    n = int(np.ceil(np.linalg.norm(p1 - p0) / step)) + 1
+    return p0 + np.linspace(0, 1, n)[:, None] * (p1 - p0)
+
+
+def straight_tube(r: float = 2.0, length: float = 60.0) -> pv.PolyData:
+    return _swept_tube(_line([0, 0, -length / 2], [0, 0, length / 2]), r)
+
+
+def wide_tube(r: float = 3.0, length: float = 60.0) -> pv.PolyData:
+    return straight_tube(r, length)
+
+
+def bent_tube(r: float = 1.8, bend_radius: float = 15.0, angle_deg: float = 90.0, straight: float = 10.0) -> pv.PolyData:
+    a = _line([0, 0, -straight], [0, 0, 0])
+    phi = np.linspace(0, np.radians(angle_deg), int(np.ceil(bend_radius * np.radians(angle_deg) / 0.1)) + 1)
+    arc = np.c_[bend_radius - bend_radius * np.cos(phi), np.zeros_like(phi), bend_radius * np.sin(phi)]
+    end_t = np.array([np.sin(phi[-1]), 0, np.cos(phi[-1])])
+    b = _line(arc[-1], arc[-1] + straight * end_t)
+    return _swept_tube(np.r_[a[:-1], arc, b[1:]], r)
+
+
+def _implicit(sdf, lo, hi, clips, spacing=0.08) -> pv.PolyData:
+    lo, hi = np.asarray(lo, float), np.asarray(hi, float)
+    dims = np.ceil((hi - lo) / spacing).astype(int) + 1
+    grid = pv.ImageData(dimensions=dims, spacing=(spacing,) * 3, origin=lo)
+    grid["sdf"] = sdf(grid.points)
+    s = grid.contour([0.0], scalars="sdf")
+    for normal, origin in clips:  # keep the side opposite `normal`
+        s = s.clip(normal=normal, origin=origin, invert=True)
+    return s.triangulate().clean()
+
+
+def _tube_sdf(p, r):
+    return np.hypot(p[:, 0], p[:, 1]) - r
+
+
+def _sphere_sdf(p, c, r):
+    return np.linalg.norm(p - np.asarray(c), axis=1) - r
+
+
+def _branch_sdf(p, z0, r):  # branch along +x at height z0
+    return np.maximum(np.hypot(p[:, 1], p[:, 2] - z0) - r, -p[:, 0])
+
+
+def side_aneurysm(r: float = 2.0, sac_r: float = 3.0, sac_offset: float = 4.0, sac_z: float = 0.0,
+                  length: float = 36.0) -> pv.PolyData:
+    """Tube with a spherical side-wall sac on +y. Dome = (0, sac_offset+sac_r, sac_z)."""
+    c = (0, sac_offset, sac_z)
+    h = length / 2
+    return _implicit(lambda p: np.minimum(_tube_sdf(p, r), _sphere_sdf(p, c, sac_r)),
+                     (-max(r, sac_r) - 0.5, -r - 0.5, -h - 0.5), (max(r, sac_r) + 0.5, sac_offset + sac_r + 0.5, h + 0.5),
+                     [((0, 0, 1), (0, 0, h)), ((0, 0, -1), (0, 0, -h))])
+
+
+def side_branch(r: float = 2.0, branch_r: float = 0.8, branch_len: float = 10.0, length: float = 36.0) -> pv.PolyData:
+    h, xe = length / 2, r + branch_len
+    return _implicit(lambda p: np.minimum(_tube_sdf(p, r), _branch_sdf(p, 0.0, branch_r)),
+                     (-r - 0.5, -r - 0.5, -h - 0.5), (xe + 0.5, r + 0.5, h + 0.5),
+                     [((0, 0, 1), (0, 0, h)), ((0, 0, -1), (0, 0, -h)), ((1, 0, 0), (xe, 0, 0))])
+
+
+def side_aneurysm_with_branch() -> pv.PolyData:
+    """side_aneurysm() plus a r=0.8, 10 mm branch on +x at z=-4."""
+    r, h, xe = 2.0, 18.0, 12.0
+    return _implicit(lambda p: np.minimum.reduce([_tube_sdf(p, r), _sphere_sdf(p, (0, 4.0, 0), 3.0),
+                                                  _branch_sdf(p, -4.0, 0.8)]),
+                     (-3.5, -r - 0.5, -h - 0.5), (xe + 0.5, 7.5, h + 0.5),
+                     [((0, 0, 1), (0, 0, h)), ((0, 0, -1), (0, 0, -h)), ((1, 0, 0), (xe, 0, 0))])

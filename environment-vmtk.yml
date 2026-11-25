@@ -1,0 +1,16 @@
+# VMTK-only environment, reached from the main env through vsw.bridge (one child process per job).
+# Create both environments with: bash scripts/setup_envs.sh
+name: vsw-vmtk
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  # conda-forge only builds VMTK 1.5.0 against VTK 9.2.6, which is why VMTK lives in its own env:
+  # VTK 9.2.6 clashes with PyVista >= 0.45 (needs VTK >= 9.3.1, and conda does not catch it)
+  # and cannot draw into a native Wayland window.
+  - vmtk=1.5.0
+  - vtk=9.2.6
+  # VTK 9.2.6 was built against numpy 1.x.
+  - numpy<2
+  - pip
+  # No Qt, PyVista or GUI code here: src/vsw_vmtk imports only vtk, vmtk, numpy and stdlib.
