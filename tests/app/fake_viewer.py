@@ -1,0 +1,36 @@
+"""Stands in for the 3D viewer in widget tests: records calls, draws nothing."""
+from PySide6.QtWidgets import QWidget
+
+
+class FakeViewer:
+    def __init__(self):
+        self.calls: list[tuple] = []
+        self._widget = None
+        self.pick_callback = None
+
+    def widget(self):
+        if self._widget is None:
+            self._widget = QWidget()
+        return self._widget
+
+    def _rec(self, name, *args):
+        self.calls.append((name, args))
+
+    def show_vessel(self, surface): self._rec("show_vessel", surface)
+    def show_ends(self, ends, inlet): self._rec("show_ends", ends, inlet)
+    def show_centrelines(self, centrelines): self._rec("show_centrelines", centrelines)
+    def show_aneurysm(self, point): self._rec("show_aneurysm", point)
+    def show_plan(self, placement): self._rec("show_plan", placement)
+    def play_expansion(self, frames, interval_ms=30): self._rec("play_expansion", frames)
+    def show_result(self, dep): self._rec("show_result", dep)
+    def set_layer_visible(self, name, visible): self._rec("set_layer_visible", name, visible)
+
+    def enable_surface_pick(self, callback):
+        self.pick_callback = callback
+        self._rec("enable_surface_pick")
+
+    def disable_pick(self):
+        self.pick_callback = None
+        self._rec("disable_pick")
+
+    def close(self): self._rec("close")

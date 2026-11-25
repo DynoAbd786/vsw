@@ -16,6 +16,7 @@ dependencies:
   - scipy
   - meshio
   - pytest
+  - pytest-qt=4.5   # Qt widget tests (desktop app)
   - pip
   # manifold3d is not on conda-forge; setup_envs.sh installs it with `pip install --no-deps`
   # (its only dependency is numpy). Never install VTK or PyVista from pip: it would bring a second VTK.

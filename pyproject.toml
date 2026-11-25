@@ -13,6 +13,7 @@ dependencies = []
 
 [project.scripts]
 vsw = "vsw.cli:main"
+vsw-app = "vsw.app.main:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -22,4 +23,5 @@ testpaths = ["tests"]
 markers = [
   "vmtk: needs the vsw-vmtk environment (skipped with the reason when it is unavailable)",
   "data: needs the Aneurisk data folder (VSW_DATA)",
+  "gui: needs the real desktop (run with VSW_GUI=1)",
 ]
