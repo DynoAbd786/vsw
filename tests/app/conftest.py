@@ -45,5 +45,5 @@ def prepared_hybrid(qtbot, tmp_path, hybrid):
     qtbot.waitUntil(lambda: w.session.next_action() == Action.FIND_CENTRELINES and not w.busy, timeout=20000)
     w.vessel_tab.ends.choose_inlet_near(np.array([0, 0, -18.0]))
     w.vessel_tab.ends.find_centrelines()
-    qtbot.waitUntil(lambda: w.session.next_action() == Action.PICK_ANEURYSM and not w.busy, timeout=60000)
+    qtbot.waitUntil(lambda: w.session.vessel is not None and not w.busy, timeout=60000)
     return w, fv

@@ -144,10 +144,12 @@ class EndsGroup(Group):
         inlet = self.selected_inlet()
 
         def done(_):
+            from vsw.app.tabs.stent import show_plan_messages
             self.viewer.show_aneurysm(None)
-            self.viewer.show_plan(None)     # also drops a replay or a drawn stent
+            self.viewer.show_plan(s.placement)     # the default plan; also drops a replay or a drawn stent
             self.viewer.show_centrelines(s.vessel.centrelines)
             self.viewer.show_ends(s.ends, s.inlet)
+            show_plan_messages(self.window_, s.placement)
 
         self.window_.start_job(lambda: s.prepare(inlet=inlet, seeds=seeds), done)
 
@@ -191,10 +193,8 @@ class AneurysmGroup(Group):
         self.session.set_aneurysm(np.asarray(point, float))
         self.viewer.show_aneurysm(self.session.aneurysm_point)
         self.viewer.show_plan(self.session.placement)
-        if self.session.plan_error:
-            self.window_.banner.show_message(self.session.plan_error, "warning")
-        else:
-            self.window_.banner.clear()
+        from vsw.app.tabs.stent import show_plan_messages
+        show_plan_messages(self.window_, self.session.placement)
         self.window_.refresh()
         if stent is not None:
             self.window_.tabs.setCurrentWidget(stent)

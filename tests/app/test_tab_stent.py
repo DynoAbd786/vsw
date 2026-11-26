@@ -25,11 +25,11 @@ def test_device_line_shows_the_stent_parameters(qtbot, prepared_hybrid):
     assert "48 wires × 30 µm" in line and "70°" in line and "8%" in line
 
 
-def test_out_of_range_goes_to_banner_and_reason(qtbot, prepared_hybrid):
+def test_blocked_plan_goes_to_banner_and_reason(qtbot, prepared_hybrid):
     w, _ = prepared_hybrid
     _pick(w)
     w.stent_tab.placement.set_centre(1.0)                 # the stent would run off the vessel start
-    assert "vessel end" in w.banner.text() and "vessel end" in w.stent_tab.deploy.reason_label.text()
+    assert "vessel start" in w.banner.text() and "vessel start" in w.stent_tab.deploy.reason_label.text()
     assert not w.actions[Action.DEPLOY].isEnabled()
     w.stent_tab.placement.set_centre(18.0)
     assert w.banner.text() == "" and w.actions[Action.DEPLOY].isEnabled()
@@ -106,7 +106,9 @@ def test_armed_pick_is_disarmed_when_deploy_starts(qtbot, prepared_hybrid):
 
 def test_deploy_explains_why_it_is_disabled(qtbot, prepared_hybrid):
     w, _ = prepared_hybrid
-    assert w.stent_tab.deploy.reason_label.text() == "Mark the aneurysm first"
+    assert w.stent_tab.deploy.body.isEnabled()            # a default plan: no aneurysm needed to deploy
+    w.stent_tab.placement.set_centre(1.0)
+    assert w.stent_tab.deploy.reason_label.text().startswith("The braid would run past the vessel start")
     assert not w.stent_tab.deploy.body.isEnabled()
 
 
@@ -150,7 +152,7 @@ def test_dragging_off_the_vessel_explains_live(qtbot, prepared_hybrid):
     g = w.stent_tab.placement
     g.slider.setSliderDown(True)
     g.slider.setValue(10)                                        # 1 mm: the stent would run off the start
-    qtbot.waitUntil(lambda: "vessel end" in g.summary.text(), timeout=2000)
+    qtbot.waitUntil(lambda: "vessel start" in g.summary.text(), timeout=2000)
     assert w.banner.text() == "" and w.session.plan_error is None
 
 

@@ -31,7 +31,7 @@ class PropertiesView(QTreeWidget):
         if dep is None:
             deployment = [("checks", NONE), ("coverage", NONE), ("time", NONE)]
         else:
-            failing = [c.name for c in dep.checks if not c.passed]
+            failing = [c.name for c in dep.checks if c.passed is False]
             deployment = [("checks", "all pass" if not failing else "failing: " + ", ".join(failing)),
                           ("coverage", NONE if dep.coverage is None else f"{dep.coverage:.1%}"),
                           ("time", f"{sum(dep.timings.values()):.1f} s")]

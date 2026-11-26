@@ -18,6 +18,16 @@ def device_line(dev: BraidedDevice) -> str:
             f"max wire strain {dev.max_wire_strain:.0%}")
 
 
+def show_plan_messages(window, placement) -> None:
+    """The banner says why a plan cannot deploy, or what is outside the device's usual limits."""
+    if placement is not None and placement.blocked:
+        window.banner.show_message(placement.blocked, "warning")
+    elif placement is not None and placement.warnings:
+        window.banner.show_message("; ".join(w.message for w in placement.warnings), "warning")
+    else:
+        window.banner.clear()
+
+
 class DeviceGroup(Group):
     action = Action.PLAN
 
@@ -100,7 +110,7 @@ class PlacementGroup(Group):
     @staticmethod
     def describe(p) -> str:
         return (f"Deployed {p.s_end - p.s_start:.1f} mm long, from {p.s_start:.1f} to {p.s_end:.1f} mm along the "
-                f"path; neck {p.neck_span[0]:.1f}–{p.neck_span[1]:.1f} mm.")
+                f"path" + (f"; neck {p.neck_span[0]:.1f}–{p.neck_span[1]:.1f} mm." if p.neck_span else "."))
 
     def _slider_moved(self, value):
         if self._syncing:
@@ -113,13 +123,13 @@ class PlacementGroup(Group):
 
     def _preview_now(self) -> None:
         """While dragging: re-plan at the slider's position and draw it, without committing or logging."""
-        if self.session.aneurysm_point is None or self.window_.busy:
+        if self.session.vessel is None or self.window_.busy:
             return
         d, L = self.tab.device_choice
-        p, err = self.session.preview_plan(path_index=self.path_index(), centre_s=self.slider.value() / TICKS_PER_MM,
-                                           diameter=d, length=L)
+        p = self.session.preview_plan(path_index=self.path_index(), centre_s=self.slider.value() / TICKS_PER_MM,
+                                      diameter=d, length=L)
         self.viewer.show_plan(p)
-        self.summary.setText(self.describe(p) if p is not None else err)
+        self.summary.setText(p.blocked or self.describe(p))
 
     def _path_changed(self, _):
         self.tab.centre = None   # a position on another path means nothing here: start from automatic
@@ -255,8 +265,8 @@ class DeployGroup(Group):
             else:
                 self.player.pause()        # a job is starting: no drawing while it uses VTK
         self.status.setText("" if dep is None else
-                            "All checks pass." if dep.passed else
-                            "Failing checks: " + ", ".join(c.name for c in dep.checks if not c.passed))
+                            "All checks within limits." if dep.passed else
+                            "Outside limits: " + ", ".join(c.name for c in dep.checks if c.passed is False))
 
 
 class StentTab(Tab):
@@ -271,15 +281,12 @@ class StentTab(Tab):
 
     def replan(self) -> None:
         s, w = self.window_.session, self.window_
-        if s.aneurysm_point is None or w.busy:
+        if s.vessel is None or w.busy:
             return
         d, L = self.device_choice
         s.plan(path_index=self.placement.path_index(), centre_s=self.centre, diameter=d, length=L)
         w.viewer.show_plan(s.placement)
-        if s.plan_error:
-            w.banner.show_message(s.plan_error, "warning")
-        else:
-            w.banner.clear()
+        show_plan_messages(w, s.placement)
         w.refresh()
 
     def reset_plan_controls(self) -> None:

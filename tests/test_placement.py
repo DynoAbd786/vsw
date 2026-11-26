@@ -240,3 +240,13 @@ def test_suggest_never_raises_for_anatomy(monkeypatch):
     v, a = _profile_vessel(monkeypatch, lambda s: np.where(s >= 52.5, 0.3, 1.5))   # narrows inside the coverage: nothing fits
     p = suggest(v, a)
     assert p.blocked is None and "taper" in {w.code for w in p.warnings} and p.neck_span == (48.0, 50.5)
+
+
+def test_auto_length_does_not_overshoot_when_the_far_end_is_short_of_the_opening(monkeypatch):
+    # the far end is 1 mm short of the downstream landing zone: no length fixes that, so Auto must not
+    # reach for the longest device (which runs past the vessel start); it covers the upstream side and warns
+    from vsw.placement import place
+    v, _ = _profile_vessel(monkeypatch, lambda s: np.full_like(s, 1.5))
+    p = place(v, 0, far_end_s=52.5, neck_span=(40.0, 50.5))
+    assert p.blocked is None and p.device.length < 35 and p.s_start <= 37.0
+    assert "length" in {w.code for w in p.warnings}

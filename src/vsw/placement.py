@@ -347,12 +347,17 @@ def place(vessel: Vessel, path_index: int, far_end_s: float, device: BraidedDevi
         return neck is None or (n <= neck[0] - landing + 1e-9 and far >= neck[1] + landing - 1e-9)
 
     def shortest(diameter):
+        """Shortest rated length whose near end covers the upstream side of the neck plus landing (only the
+        far end decides the downstream side); failing that, the longest that still fits on the path."""
         if neck is None:
             return BraidedDevice(diameter, AUTO_LENGTH)
-        for L in RATED_LENGTHS:
-            if covers(BraidedDevice(diameter, float(L))):
-                return BraidedDevice(diameter, float(L))
-        return BraidedDevice(diameter, float(RATED_LENGTHS[-1]))
+        devs = [BraidedDevice(diameter, float(L)) for L in RATED_LENGTHS]
+        ends = [near_end(path, far, d) for d in devs]
+        for d, n in zip(devs, ends):
+            if np.isfinite(n) and n <= neck[0] - landing + 1e-9:
+                return d
+        on_path = [d for d, n in zip(devs, ends) if np.isfinite(n)]
+        return on_path[-1] if on_path else devs[0]
 
     dev = device
     if dev is None:

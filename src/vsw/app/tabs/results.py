@@ -30,7 +30,7 @@ class ChecksGroup(Group):
         checks = [] if dep is None else dep.checks
         self.table.setRowCount(len(checks))
         for i, c in enumerate(checks):
-            for j, text in enumerate((c.name, "ok" if c.passed else "FAIL", f"{c.value:.4g}", f"{c.limit:.4g}")):
+            for j, text in enumerate((c.name, "n/a" if c.passed is None else "ok" if c.passed else "FAIL", f"{c.value:.4g}", f"{c.limit:.4g}")):
                 item = QTableWidgetItem(text)
                 item.setToolTip(c.detail)
                 self.table.setItem(i, j, item)

@@ -54,7 +54,8 @@ def test_metres_file_explained_in_banner_then_fixed(qtbot, hybrid, tmp_path):
 def test_find_centrelines_via_toolbar_highlight(qtbot, prepared_hybrid):
     w, fv = prepared_hybrid
     assert any(c[0] == "show_centrelines" for c in fv.calls)
-    assert w.actions[Action.PICK_ANEURYSM].font().bold()
+    assert w.actions[Action.DEPLOY].font().bold()             # a default plan: the aneurysm is optional
+    assert any(c[0] == "show_plan" and c[1][0] is not None for c in fv.calls)
 
 
 @pytest.mark.vmtk
@@ -75,9 +76,10 @@ def test_new_inlet_after_deploy_announces_clearing(qtbot, prepared_hybrid):
     qtbot.waitUntil(lambda: not w.busy and w.session.deployment is not None, timeout=90000)
     n = len(fv.calls)
     w.vessel_tab.ends.find_centrelines()
-    qtbot.waitUntil(lambda: not w.busy and w.session.next_action() == Action.PICK_ANEURYSM, timeout=60000)
+    qtbot.waitUntil(lambda: not w.busy and w.session.deployment is None and w.session.vessel is not None,
+                    timeout=60000)
     qtbot.waitUntil(lambda: any(l.split("  ", 1)[1].startswith("Cleared") for l in w.console_dock.lines()), timeout=2000)
-    assert ("show_plan", (None,)) in fv.calls[n:]
+    assert any(c[0] == "show_plan" and c[1][0] is not None and c[1][0].aneurysm_point is None for c in fv.calls[n:])
 
 
 @pytest.mark.vmtk

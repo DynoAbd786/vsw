@@ -9,8 +9,10 @@ import numpy as np
 from vsw.aneurysm import guess_aneurysm_point
 from vsw.device import BraidedDevice
 from vsw.pipeline import Deployment, _json, _versions, deploy_placement, write_outputs
-from vsw.placement import OutOfDeviceRange, PlacementError, plan_placement
-from vsw.vessel import find_open_ends, load_surface, prepare_vessel
+from vsw.placement import _centred, default_path, place, suggest
+from vsw.vessel import default_roles, find_open_ends, load_surface, prepare_vessel
+
+DEFAULT_FAR_END_OFFSET = 5.0   # mm past the chosen path's midpoint for the plan made before any aneurysm
 
 
 class Step(enum.IntEnum):
@@ -37,8 +39,8 @@ HINTS = {
     Action.OPEN: "Next: open a vessel (Ctrl+O)",
     Action.FIND_CENTRELINES: "Next: check the inlet, then find the centrelines",
     Action.PICK_ANEURYSM: "Next: click the aneurysm (or Suggest)",
-    Action.PLAN: "Next: move or resize the stent until a device fits",
-    Action.DEPLOY: "Next: deploy the stent (Ctrl+D)",
+    Action.PLAN: "Next: move the stent until it can be deployed",
+    Action.DEPLOY: "Next: deploy the stent (Ctrl+D), or mark the aneurysm for a suggestion",
     Action.EXPORT: "Next: check the results, then export (Ctrl+E)",
     Action.DONE: "Done: results exported",
 }
@@ -55,6 +57,7 @@ class Session:
         self.scale = 1.0
         self.surface = None
         self.ends = []
+        self.end_roles: list[str] = []
         self._clear_from(Step.ENDS)
 
     # --- guidance -------------------------------------------------------------------------------------
@@ -71,9 +74,7 @@ class Session:
             return Action.OPEN
         if self.vessel is None:
             return Action.FIND_CENTRELINES
-        if self.aneurysm_point is None:
-            return Action.PICK_ANEURYSM
-        if self.placement is None:
+        if self.placement is None or self.placement.blocked:
             return Action.PLAN
         if self.deployment is None:
             return Action.DEPLOY
@@ -85,17 +86,17 @@ class Session:
         if self.surface is None:
             return "Load a vessel first"
         if action == Action.FIND_CENTRELINES:
+            if self.ends and ("inlet" not in self.end_roles or "outlet" not in self.end_roles):
+                return "Label at least one inlet and one outlet"
             return None
         if self.vessel is None:
             return "Find the centrelines first"
-        if action == Action.PICK_ANEURYSM:
-            return None
-        if self.aneurysm_point is None:
-            return "Mark the aneurysm first"
-        if action == Action.PLAN:
+        if action in (Action.PICK_ANEURYSM, Action.PLAN):
             return None
         if self.placement is None:
-            return f"No device fits this plan: {self.plan_error}"
+            return "Place the stent first"
+        if self.placement.blocked:
+            return self.placement.blocked[0].upper() + self.placement.blocked[1:]
         if action == Action.DEPLOY:
             return None
         return "Deploy first" if self.deployment is None else None
@@ -140,10 +141,8 @@ class Session:
             return None
         if self.vessel is None:
             return Step.LOAD
-        if self.aneurysm_point is None:
-            return Step.ENDS
         if self.placement is None:
-            return Step.ANEURYSM
+            return Step.ENDS
         if self.deployment is None:
             return Step.PLAN
         return Step.EXPORT if self.last_run is not None else Step.INSPECT
@@ -155,17 +154,39 @@ class Session:
         # completed() never reports a load whose ends are not ready yet.
         self._clear_from(Step.ENDS, "a new vessel was loaded")
         self.source_path, self.scale, self.ends = Path(path), scale, ends
+        self.end_roles = default_roles(ends) if ends else []
         self.surface = surface
         self._emit(f"Loaded {Path(path).name} ({surface.n_points} points, {len(ends)} open ends)")
 
+    def set_end_role(self, end: int, role: str) -> None:
+        """Label open end `end` as an inlet or an outlet (CFD boundary and centreline seed)."""
+        if role not in ("inlet", "outlet"):
+            raise ValueError("an end is an inlet or an outlet")
+        if self.end_roles[end] == role:
+            return
+        self._clear_from(Step.ENDS, "the end labels changed")
+        self.end_roles = [role if k == end else r for k, r in enumerate(self.end_roles)]
+        self._emit(f"End {end} is now an {role}")
+
     def prepare(self, inlet: int | None = None, seeds=None) -> None:
+        """Centrelines from every inlet to every outlet (`end_roles`); `inlet` makes that end the only inlet.
+        Then a default plan, so a stent can be deployed without marking an aneurysm."""
         if self.surface is None:
             raise RuntimeError("load a vessel first")
-        inlet_near = self.ends[inlet].centre if inlet is not None and self.ends else None
-        vessel = prepare_vessel(self.surface, inlet_near=inlet_near, seeds=seeds)
+        if inlet is not None and self.ends:
+            self.end_roles = ["inlet" if k == inlet else "outlet" for k in range(len(self.ends))]
+        vessel = prepare_vessel(self.surface, roles=self.end_roles if self.ends and seeds is None else None,
+                                seeds=seeds)
         self._clear_from(Step.ENDS, "the centrelines changed")
-        self.vessel, self.inlet = vessel, inlet if inlet is not None else (0 if self.ends else None)
+        self.vessel, self.inlet = vessel, vessel.inlet
         self._emit(f"Found the centrelines ({len(vessel.paths)} paths)")
+        self.default_plan()
+
+    def default_plan(self) -> None:
+        """The default path, far end a little past its midpoint, Auto device."""
+        i = default_path(self.vessel)
+        path = self.vessel.paths[i]
+        self.plan(path_index=i, far_end_s=min(path.length / 2 + DEFAULT_FAR_END_OFFSET, path.length))
 
     def suggest_aneurysm(self) -> np.ndarray:
         if self.vessel is None:
@@ -178,42 +199,61 @@ class Session:
         self._clear_from(Step.ANEURYSM, "the aneurysm point changed")
         self.aneurysm_point = np.asarray(point, float)
         self._emit("Aneurysm point set at " + ", ".join(f"{x:.2f}" for x in self.aneurysm_point))
-        self.plan()
+        self.suggest_stent()
 
-    def preview_plan(self, path_index: int | None = None, centre_s: float | None = None,
-                     diameter: float | None = None, length: float | None = None):
-        """(placement, None) or (None, reason) for these choices, changing nothing and saying nothing: for live
-        feedback while a control is being dragged. plan() commits."""
+    def suggest_stent(self):
+        """Replace the plan with the best fit for the marked aneurysm, for the user to adjust."""
+        if self.aneurysm_point is None:
+            raise RuntimeError("mark the aneurysm first")
+        return self._commit(suggest(self.vessel, self.aneurysm_point))
+
+    def preview_plan(self, path_index: int | None = None, far_end_s: float | None = None,
+                     diameter: float | None = None, length: float | None = None, centre_s: float | None = None):
+        """The Placement for these choices, changing nothing and saying nothing: for live feedback while a
+        control is being dragged; plan() commits. The far end is clamped to the path (switching to a shorter
+        path keeps a plan). Without a far end: `centre_s` centres the stent there, else it is suggested for
+        the aneurysm (or the default far end on that path)."""
         if (diameter is None) != (length is None):
             raise ValueError("give both diameter and length, or neither")
-        if self.aneurysm_point is None:
-            raise RuntimeError("choose the aneurysm first")
+        if self.vessel is None:
+            raise RuntimeError("find the centrelines first")
         device = BraidedDevice(float(diameter), float(length)) if diameter is not None else None
-        try:
-            return plan_placement(self.vessel, self.aneurysm_point, path_index=path_index, device=device,
-                                  centre_s=centre_s), None
-        except (OutOfDeviceRange, PlacementError) as e:
-            return None, str(e)
+        i = path_index if path_index is not None else (self.placement.path_index if self.placement else
+                                                        default_path(self.vessel))
+        path = self.vessel.paths[i]
+        neck = self.placement.neck_span if self.placement is not None and self.placement.path_index == i else None
+        if far_end_s is not None:
+            return place(self.vessel, i, min(float(far_end_s), path.length), device, self.aneurysm_point, neck)
+        if centre_s is not None:
+            return _centred(self.vessel, i, float(centre_s), neck, self.aneurysm_point, device)
+        if self.aneurysm_point is not None:
+            p = suggest(self.vessel, self.aneurysm_point, i)
+            return p if device is None else place(self.vessel, i, p.s_end, device, self.aneurysm_point, p.neck_span)
+        return place(self.vessel, i, min(path.length / 2 + DEFAULT_FAR_END_OFFSET, path.length), device)
 
-    def plan(self, path_index: int | None = None, centre_s: float | None = None, diameter: float | None = None,
-             length: float | None = None):
-        placement, error = self.preview_plan(path_index, centre_s, diameter, length)
+    def plan(self, path_index: int | None = None, far_end_s: float | None = None, diameter: float | None = None,
+             length: float | None = None, centre_s: float | None = None):
+        return self._commit(self.preview_plan(path_index, far_end_s, diameter, length, centre_s))
+
+    def _commit(self, placement):
         self._clear_from(Step.DEPLOY, "the plan changed")
-        self.placement, self.plan_error = placement, error
-        if error is not None:
-            self._emit(f"No device fits: {error}")
+        self.placement, self.plan_error = placement, placement.blocked
+        p = placement
+        if p.blocked:
+            self._emit(f"Cannot deploy: {p.blocked}")
         else:
-            p = self.placement
-            self._emit(f"Planned a {p.device.diameter:.2f} × {p.device.length:.0f} mm device, "
-                       f"{p.s_end - p.s_start:.1f} mm long when deployed")
-        return self.placement
+            self._emit(f"Planned a {p.device.diameter:.2f} × {p.device.length:.0f} mm device from {p.s_start:.1f} "
+                       f"to {p.s_end:.1f} mm ({p.s_end - p.s_start:.1f} mm deployed)")
+        for w in p.warnings:
+            self._emit(f"Warning: {w.message}")
+        return p
 
     def deploy(self) -> Deployment:
-        if self.placement is None:
-            raise RuntimeError("plan a stent that fits first")
+        if self.placement is None or self.placement.blocked:
+            raise RuntimeError("place a stent that can be deployed first")
         self._clear_from(Step.DEPLOY)
         self.deployment = deploy_placement(self.vessel, self.placement)
-        failing = [c.name for c in self.deployment.checks if not c.passed]
+        failing = [c.name for c in self.deployment.checks if c.passed is False]
         self._emit("Deployed: all checks pass" if not failing else "Deployed: failing checks: " + ", ".join(failing))
         return self.deployment
 
@@ -226,7 +266,7 @@ class Session:
         write_outputs(run_dir, self.vessel, self.deployment)
         dep = self.deployment
         metrics = {"case_id": case, "run_id": run_id, "surface": str(self.source_path),
-                   "aneurysm_point": self.aneurysm_point, "category": "passed" if dep.passed else "failed",
+                   "aneurysm_point": self.aneurysm_point, "category": dep.status,
                    "passed": dep.passed, "timings": dep.timings, "versions": _versions(), "source": "vsw-app"}
         metrics.update(dep.metrics())
         (run_dir / "metrics.json").write_text(json.dumps(metrics, default=_json, indent=2))
