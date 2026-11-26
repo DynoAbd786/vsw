@@ -146,3 +146,47 @@ def test_opened_profile_stays_inside_the_vessel(side):
 def test_ray_locator_is_built_once_per_vessel(side):
     from vsw.placement import _locator
     assert _locator(side) is _locator(side)
+
+
+# ---- automatic placement on a hand-made diameter profile (the surface steps are stubbed out) ------------
+
+def _profile_vessel(monkeypatch, radius_of_s, neck=(48.0, 50.5)):
+    from types import SimpleNamespace
+    from vsw import placement as P
+    from vsw.vessel import Path
+    s = np.round(np.arange(0.0, 100.0 + 1e-9, 0.1), 6)
+    path = Path(points=np.c_[np.zeros_like(s), np.zeros_like(s), s], radius=radius_of_s(s), s=s)
+    monkeypatch.setattr(P, "_locator", lambda v: None)
+    monkeypatch.setattr(P, "locate_anchor", lambda v, a, i=None, t=None: (0, sum(neck) / 2))
+    monkeypatch.setattr(P, "estimate_neck_span", lambda v, p, a, s_a=None, t=None: neck)
+    return SimpleNamespace(paths=[path]), np.array([0.0, 3.0, sum(neck) / 2])
+
+
+def test_automatic_placement_slides_off_a_narrowing(monkeypatch):
+    # Aneurisk 0001: centred on the opening, the far end sat on a sharp narrowing; ~0.25 mm upstream it fits
+    v, a = _profile_vessel(monkeypatch, lambda s: np.where(s >= 53.6, 0.6, 1.5))
+    with pytest.raises(OutOfDeviceRange) as e:
+        plan_placement(v, a, centre_s=49.25)                 # a position the user chose stays where it is
+    assert e.value.reason == "taper"
+    p = plan_placement(v, a)
+    assert p.device.diameter == 3.0
+    assert p.s_end < 54.25 - 0.2                            # slid upstream of the centred position
+    assert p.s_start <= 48.0 - 3.0 and p.s_end >= 50.5 + 3.0   # still covers the opening and both landing zones
+
+
+def test_sizing_ignores_short_spikes_but_not_wide_sections(monkeypatch):
+    # the inscribed sphere swells for ~1 mm at a branch junction or a sac edge; that is not vessel to fit
+    spike = lambda s: np.where((s >= 53.0) & (s <= 53.8), 2.2, 1.5)
+    v, a = _profile_vessel(monkeypatch, spike, neck=(48.0, 51.0))
+    assert plan_placement(v, a).device.diameter == 3.0
+    wide = lambda s: np.where((s >= 52.0) & (s <= 57.0), 2.0, 1.5)
+    v, a = _profile_vessel(monkeypatch, wide, neck=(48.0, 51.0))
+    assert plan_placement(v, a).device.diameter >= 4.0      # a real 4 mm section is sized for, not filtered out
+
+
+def test_a_wide_spot_that_fits_is_never_smoothed_away(monkeypatch):
+    # batch regression (0004, 0064, 0067): smoothing first chose one size smaller and the rings floated
+    # over a real wide spot; the smoothed profile is only a fallback when nothing fits on the real one
+    bulge = lambda s: np.where((s >= 52.5) & (s <= 54.5), 1.6, 1.5)
+    v, a = _profile_vessel(monkeypatch, bulge, neck=(48.0, 51.0))
+    assert plan_placement(v, a).device.diameter == 3.25

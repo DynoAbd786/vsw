@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.ndimage import median_filter
 import vtk
 
 from vsw.device import RATED_DIAMETERS, RATED_LENGTHS, BraidedDevice
@@ -19,6 +20,9 @@ MIN_VESSEL = 2.0            # mm; smallest parent vessel in the Pipeline's label
 END_ZONE = 1.0              # mm at each stent end over which the end diameter is averaged
 NECK_SNAP = 3.0             # mm along the path to look for the opening when the anchor sits at its rim
 DOWNSTREAM_WINDOW = 15.0    # mm past the anchor over which paths sharing it are compared (where the stent lands)
+SLIDE_STEP = 0.25           # mm between the positions tried when the stent centred on the opening does not fit
+MAX_SLIDE = 15.0            # mm either way; every position tried still covers the opening and both landing zones
+DESPIKE_DIAMETERS = 2.0     # sizing reads the inscribed radius median-filtered over this many vessel diameters
 
 
 class PlacementError(ValueError):
@@ -176,60 +180,107 @@ def _radii(path: Path, a: float, b: float) -> np.ndarray:
     return path.radius[m] if m.any() else np.array([path.radius_at(np.clip((a + b) / 2, 0, path.length))])
 
 
+def sizing_profile(path: Path, vessel_radius: float, step: float = 0.1) -> tuple[np.ndarray, np.ndarray]:
+    """(arc length, radius) for sizing: the inscribed radius median-filtered over DESPIKE_DIAMETERS vessel
+    diameters. The inscribed sphere swells for about a millimetre at a branch junction, a sac edge or a
+    second aneurysm (Aneurisk 0002, 0062, 0088b); sized on the raw profile such a spike chose a device too
+    big for the vessel around it. A median keeps steps and wide sections longer than half the window."""
+    grid = np.arange(0.0, path.length + 1e-9, step)
+    r = np.interp(grid, path.s, path.radius)
+    k = int(round(DESPIKE_DIAMETERS * 2 * vessel_radius / step)) | 1
+    return grid, median_filter(r, size=max(k, 1), mode="nearest")
+
+
 def plan_placement(vessel: Vessel, aneurysm_point: np.ndarray, path_index: int | None = None,
                    landing: float = 3.0, device: BraidedDevice | None = None,
                    centre_s: float | None = None) -> Placement:
+    """Plan the stent over the opening. With `centre_s` the stent sits exactly there (the user's choice).
+    Otherwise it is centred on the opening, and if no device fits there it slides along the path in
+    SLIDE_STEP steps (nearest first, up to MAX_SLIDE) to the first position that fits while still covering
+    the opening plus `landing` on each side, as a clinician would place it (Aneurisk 0001: the centred
+    stent's far end sat on a narrowing). Sizing reads the real inscribed-radius profile; only when no
+    position fits on it does it try the spike-free sizing_profile (smoothing first chose one size smaller
+    over real wide spots, and those rings floated: Aneurisk 0004, 0064, 0067). When nothing fits, the reason
+    given is the centred one on the real profile."""
     aneurysm_point = np.asarray(aneurysm_point, float)
     tree = _locator(vessel)
     i, s_a = locate_anchor(vessel, aneurysm_point, path_index, tree)
     path = vessel.paths[i]
     s0, s1 = estimate_neck_span(vessel, path, aneurysm_point, s_a, tree)
     r_env_vessel = float(np.median(_radii(path, s0 - landing, s1 + landing)))
-    centre = (s0 + s1) / 2 if centre_s is None else float(centre_s)
     need = (s1 - s0) + 2 * landing
+    profiles = [(path.s, path.radius), sizing_profile(path, r_env_vessel)]   # real first, spike-free fallback
 
-    def span(dev):
-        deployed = dev.deployed_length(r_env_vessel - dev.wire_radius)
-        return centre - deployed / 2, centre + deployed / 2
+    def fit(centre: float, cover: bool, profile) -> Placement:
+        prof_s, prof_r = profile
 
-    def smallest_fitting(d_needed, what):
-        fits = [d for d in RATED_DIAMETERS if d >= d_needed - 1e-9]
-        if not fits or d_needed < MIN_VESSEL:
-            raise OutOfDeviceRange("diameter", f"parent vessel is {d_needed:.2f} mm wide {what}; devices treat "
-                                               f"{MIN_VESSEL}–{RATED_DIAMETERS[-1]} mm vessels")
-        return fits[0]
+        def radii(a, b):
+            m = (prof_s >= a) & (prof_s <= b)
+            return prof_r[m] if m.any() else np.array([np.interp(np.clip((a + b) / 2, 0, path.length), prof_s, prof_r)])
 
-    def shortest(diameter):
-        for L in RATED_LENGTHS:
-            cand = BraidedDevice(diameter, float(L))
-            if cand.deployed_length(r_env_vessel - cand.wire_radius) >= need:
-                return cand
-        raise OutOfDeviceRange("length", f"opening plus landing zones need {need:.1f} mm; "
-                                         f"longest rated device is {RATED_LENGTHS[-1]} mm")
+        """The plan with the stent centred at `centre`; with `cover`, only devices whose deployed span
+        covers the opening plus both landing zones there."""
+        def span(dev):
+            deployed = dev.deployed_length(r_env_vessel - dev.wire_radius)
+            return centre - deployed / 2, centre + deployed / 2
 
-    if device is None:
-        # Size to the widest vessel the stent will actually cover, not only next to the neck: a device
-        # narrower than the vessel anywhere along it leaves rings floating. The span depends on the
-        # device, so iterate until the size stops growing.
-        d_land = 2 * float(max(_radii(path, s0 - landing, s0).max(), _radii(path, s1, s1 + landing).max()))
-        device = shortest(smallest_fitting(d_land, "at the landing zones"))
-        for _ in range(8):
-            a, b = span(device)
-            # the vessel under the stent, excluding the neck, where the inscribed sphere grows into the sac
-            outside = (path.s >= max(a, 0.0)) & (path.s <= min(b, path.length)) & ((path.s < s0) | (path.s > s1))
-            d_span = 2 * float(path.radius[outside].max()) if outside.any() else d_land
-            if d_span <= device.diameter + 1e-9:
-                break
-            device = shortest(smallest_fitting(d_span, "under the stent"))
-    s_start, s_end = span(device)
-    if s_start < 0 or s_end > path.length:
-        raise OutOfDeviceRange("vessel end", f"the stent would run from {s_start:.1f} to {s_end:.1f} mm along a "
-                                             f"{path.length:.1f} mm path; the aneurysm is too close to a vessel end")
-    d_ends = [2 * float(_radii(path, s_start, s_start + END_ZONE).mean()),
-              2 * float(_radii(path, s_end - END_ZONE, s_end).mean())]
-    if min(d_ends) < (1 - MAX_COMPRESSION) * device.diameter:
-        raise OutOfDeviceRange("taper", f"the vessel tapers to {min(d_ends):.2f} mm at a stent end, more than "
-                                        f"{MAX_COMPRESSION:.0%} below the {device.diameter} mm device that the widest "
-                                        f"part needs; no single device fits")
-    return Placement(path_index=i, path=path, s_start=s_start, s_end=s_end, neck_span=(s0, s1), device=device,
-                     aneurysm_point=aneurysm_point)
+        def covers(dev):
+            a, b = span(dev)
+            return a <= s0 - landing + 1e-9 and b >= s1 + landing - 1e-9
+
+        def smallest_fitting(d_needed, what):
+            fits = [d for d in RATED_DIAMETERS if d >= d_needed - 1e-9]
+            if not fits or d_needed < MIN_VESSEL:
+                raise OutOfDeviceRange("diameter", f"parent vessel is {d_needed:.2f} mm wide {what}; devices treat "
+                                                   f"{MIN_VESSEL}–{RATED_DIAMETERS[-1]} mm vessels")
+            return fits[0]
+
+        def shortest(diameter):
+            for L in RATED_LENGTHS:
+                cand = BraidedDevice(diameter, float(L))
+                if covers(cand) if cover else cand.deployed_length(r_env_vessel - cand.wire_radius) >= need:
+                    return cand
+            raise OutOfDeviceRange("length", f"opening plus landing zones need {need:.1f} mm; "
+                                             f"longest rated device is {RATED_LENGTHS[-1]} mm")
+
+        dev = device
+        if dev is None:
+            # Size to the widest vessel the stent will actually cover, not only next to the neck: a device
+            # narrower than the vessel anywhere along it leaves rings floating. The span depends on the
+            # device, so iterate until the size stops growing.
+            d_land = 2 * float(max(radii(s0 - landing, s0).max(), radii(s1, s1 + landing).max()))
+            dev = shortest(smallest_fitting(d_land, "at the landing zones"))
+            for _ in range(8):
+                a, b = span(dev)
+                # the vessel under the stent, excluding the neck, where the inscribed sphere grows into the sac
+                outside = (prof_s >= max(a, 0.0)) & (prof_s <= min(b, path.length)) & ((prof_s < s0) | (prof_s > s1))
+                d_span = 2 * float(prof_r[outside].max()) if outside.any() else d_land
+                if d_span <= dev.diameter + 1e-9:
+                    break
+                dev = shortest(smallest_fitting(d_span, "under the stent"))
+        elif cover and not covers(dev):
+            raise OutOfDeviceRange("length", "this device does not cover the opening and landing zones here")
+        s_start, s_end = span(dev)
+        if s_start < 0 or s_end > path.length:
+            raise OutOfDeviceRange("vessel end", f"the stent would run from {s_start:.1f} to {s_end:.1f} mm along a "
+                                                 f"{path.length:.1f} mm path; the aneurysm is too close to a vessel end")
+        d_ends = [2 * float(radii(s_start, s_start + END_ZONE).mean()), 2 * float(radii(s_end - END_ZONE, s_end).mean())]
+        if min(d_ends) < (1 - MAX_COMPRESSION) * dev.diameter:
+            raise OutOfDeviceRange("taper", f"the vessel tapers to {min(d_ends):.2f} mm at a stent end, more than "
+                                            f"{MAX_COMPRESSION:.0%} below the {dev.diameter} mm device that the widest "
+                                            f"part needs; no single device fits")
+        return Placement(path_index=i, path=path, s_start=s_start, s_end=s_end, neck_span=(s0, s1), device=dev,
+                         aneurysm_point=aneurysm_point)
+
+    c0 = (s0 + s1) / 2
+    offsets = np.arange(SLIDE_STEP, MAX_SLIDE + 1e-9, SLIDE_STEP)
+    tries = [(float(centre_s), False)] if centre_s is not None else \
+        [(c0, False)] + [(c0 + off, True) for off in np.ravel(np.c_[-offsets, offsets])]   # nearest first
+    first = None
+    for profile in profiles:
+        for centre, cover in tries:
+            try:
+                return fit(centre, cover, profile)
+            except OutOfDeviceRange as e:
+                first = first or e
+    raise first
