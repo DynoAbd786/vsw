@@ -1,6 +1,6 @@
 # Desktop app: hybrid layout design
 
-Date: 2026-11-26. Status: draft for approval. Replaces the step-list window from plan 2; the engine,
+Date: 2026-11-26. Status: approved 2026-11-26. Replaces the step-list window from plan 2; the engine,
 the `Session` controller, the 3D viewer and their tests stay.
 
 ## Intent
