@@ -237,7 +237,8 @@ def write_outputs(run_dir: Path, vessel, dep: Deployment) -> None:
 def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, case_id: str | None = None,
                 inlet_near: np.ndarray | None = None, path_index: int | None = None,
                 device: BraidedDevice | None = None, scale: float = 1.0, seeds=None,
-                centre_s: float | None = None, far_end: float | None = None) -> RunResult:
+                centre_s: float | None = None, far_end: float | None = None, from_inlet: int | None = None,
+                to_outlet: int | None = None) -> RunResult:
     """One vessel end to end. With `far_end` the stent is placed there (on `path_index`, else the default
     path); otherwise it is suggested from `aneurysm_point` (moved to `centre_s` or given `device` if set).
     Never raises: category is within_limits, with_findings, failed, could_not_deploy or error."""
@@ -256,6 +257,12 @@ def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, 
         vessel.centrelines.save(run_dir / "centreline.vtp")
         timings["prepare"] = round(time.time() - t, 3)
         t = time.time()
+        if from_inlet is not None:
+            pairs = list(zip(vessel.path_inlet, vessel.path_outlet))
+            if (from_inlet, to_outlet) not in pairs:
+                raise CannotDeploy(f"no path from inlet {from_inlet} to outlet {to_outlet} "
+                                   f"(paths: {', '.join(f'{i}->{o}' for i, o in pairs)})")
+            path_index = pairs.index((from_inlet, to_outlet))
         if far_end is not None:
             placement = place(vessel, default_path(vessel) if path_index is None else path_index, far_end, device,
                               aneurysm_point)
@@ -267,8 +274,10 @@ def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, 
                                      device)
         else:
             raise CannotDeploy("no aneurysm point to suggest from and no far end to place at")
+        where = ({"path_inlet": vessel.path_inlet[placement.path_index],
+                  "path_outlet": vessel.path_outlet[placement.path_index]} if vessel.path_inlet else {})
         if placement.blocked:
-            metrics["placement"] = placement_metrics(placement)
+            metrics["placement"] = {**placement_metrics(placement), **where}
             raise CannotDeploy(placement.blocked)
         metrics["device"] = asdict(placement.device)
         metrics["placement"] = placement_metrics(placement)
@@ -279,6 +288,7 @@ def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, 
         timings.update(dep.timings)
         timings["export"] = round(dep.timings.get("export", 0.0) + time.time() - t, 3)
         metrics.update(dep.metrics())
+        metrics["placement"].update(where)
         category = dep.status
         passed = category == "within_limits"
     except CannotDeploy as e:

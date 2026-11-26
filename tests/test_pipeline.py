@@ -160,3 +160,46 @@ def test_blocked_plan_is_could_not_deploy(tmp_path):
     side_aneurysm().save(src)
     r = deploy_case(src, None, tmp_path, inlet_near=np.array([0, 0, -18.0]), far_end=100.0, path_index=0)
     assert r.category == "could_not_deploy" and "past the end" in r.metrics["could_not_deploy"]
+
+
+@pytest.mark.vmtk
+def test_cli_far_end_without_aneurysm(tmp_path):
+    src = tmp_path / "side.vtp"
+    side_aneurysm().save(src)
+    code = main(["deploy", str(src), "--far-end", "23", "--path", "0", "--inlet-near", "0,0,-18",
+                 "--out", str(tmp_path / "runs")])
+    m = json.loads(next((tmp_path / "runs" / "side").glob("*/metrics.json")).read_text())
+    assert code in (0, 1) and m["placement"]["s_end"] == 23.0 and m["aneurysm_point"] is None
+
+
+@pytest.mark.vmtk
+def test_cli_from_inlet_to_outlet(tmp_path):
+    from shapes import h_vessel
+    from vsw.vessel import find_open_ends
+    src = tmp_path / "h.vtp"
+    s = h_vessel()
+    s.save(src)
+    ends = find_open_ends(s)
+    inlets = [k for k, e in enumerate(ends) if e.centre[2] < 0]
+    outlets = [k for k, e in enumerate(ends) if e.centre[2] > 0]
+    i, o = inlets[1], outlets[0]
+    code = main(["deploy", str(src), "--far-end", "25", "--from-inlet", str(i), "--to-outlet", str(o),
+                 "--inlet-near=-6,0,-15", "--inlet-near=6,0,-15", "--out", str(tmp_path / "runs")])
+    m = json.loads(next((tmp_path / "runs" / "h").glob("*/metrics.json")).read_text())
+    assert code in (0, 1), m
+    assert (m["placement"]["path_inlet"], m["placement"]["path_outlet"]) == (i, o)
+
+
+def test_cli_needs_aneurysm_or_far_end(tmp_path, capsys):
+    src = tmp_path / "side.vtp"
+    side_aneurysm().save(src)
+    assert main(["deploy", str(src), "--out", str(tmp_path / "runs")]) == 2
+    assert "give --aneurysm for a suggestion or --far-end to place" in capsys.readouterr().err
+
+
+@pytest.mark.vmtk
+def test_cli_blocked_far_end_exits_2(tmp_path):
+    src = tmp_path / "side.vtp"
+    side_aneurysm().save(src)
+    assert main(["deploy", str(src), "--far-end", "100", "--path", "0", "--inlet-near", "0,0,-18",
+                 "--out", str(tmp_path / "runs")]) == 2

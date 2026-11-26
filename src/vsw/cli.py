@@ -28,6 +28,12 @@ def _cmd_deploy(args) -> int:
     if (args.diameter is None) != (args.length is None):
         print("give both --diameter and --length, or neither", file=sys.stderr)
         return EXIT["error"]
+    if args.aneurysm is None and args.far_end is None:
+        print("give --aneurysm for a suggestion or --far-end to place", file=sys.stderr)
+        return EXIT["could_not_deploy"]
+    if (args.from_inlet is None) != (args.to_outlet is None) or (args.from_inlet is not None and args.path is not None):
+        print("give --from-inlet with --to-outlet, or --path, not both", file=sys.stderr)
+        return EXIT["error"]
     device = BraidedDevice(args.diameter, args.length) if args.diameter is not None else None
     seeds = None
     if args.inlet_point is not None or args.outlet_point:
@@ -37,7 +43,8 @@ def _cmd_deploy(args) -> int:
         seeds = (args.inlet_point, args.outlet_point)
     r = deploy_case(args.surface, args.aneurysm, args.out,
                     inlet_near=None if args.inlet_near is None else np.array(args.inlet_near), path_index=args.path,
-                    device=device, scale=args.scale, seeds=seeds, centre_s=args.centre)
+                    device=device, scale=args.scale, seeds=seeds, centre_s=args.centre, far_end=args.far_end,
+                    from_inlet=args.from_inlet, to_outlet=args.to_outlet)
     print(f"{r.case_id}: {r.category}")
     for c in r.metrics.get("checks", []):
         mark = "n/a " if c["passed"] is None else "ok  " if c["passed"] else ("FAIL" if c["kind"] == "tool" else "over")
@@ -102,12 +109,15 @@ def build_parser() -> argparse.ArgumentParser:
     d.set_defaults(func=_cmd_doctor)
     dp = sub.add_parser("deploy", help="deploy a stent into one vessel surface")
     dp.add_argument("surface")
-    dp.add_argument("--aneurysm", type=_point, required=True, help="a point on the aneurysm, X,Y,Z in mm")
+    dp.add_argument("--aneurysm", type=_point, help="a point on the aneurysm, X,Y,Z in mm (for a suggested stent)")
+    dp.add_argument("--far-end", type=float, help="place the stent's far (downstream) end here, mm along the path")
     dp.add_argument("--inlet-near", type=_point, action="append",
                     help="the open end nearest this point is an inlet (repeat for several inlets)")
     dp.add_argument("--inlet-point", type=_point, help="inlet seed for a surface with no open ends")
     dp.add_argument("--outlet-point", type=_point, action="append", default=[], help="outlet seed (repeatable)")
     dp.add_argument("--path", type=int, help="centreline path index to stent along")
+    dp.add_argument("--from-inlet", type=int, help="open-end index of the inlet the catheter comes from")
+    dp.add_argument("--to-outlet", type=int, help="open-end index of the outlet the stent runs towards")
     dp.add_argument("--centre", type=float, help="centre of the stent, mm along the path")
     dp.add_argument("--diameter", type=float, help="rated device diameter, mm")
     dp.add_argument("--length", type=float, help="rated device length, mm")
