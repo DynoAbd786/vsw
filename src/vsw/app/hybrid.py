@@ -1,0 +1,189 @@
+"""The app window in the original FVD sim layout: Controls (tabs), Properties and Console docks around the
+3D view, with a toolbar that always shows the next action."""
+import traceback
+from typing import Callable
+
+from PySide6.QtCore import QObject, QSettings, Qt, Signal
+from PySide6.QtGui import QAction, QFont, QKeySequence
+from PySide6.QtWidgets import (QDockWidget, QLabel, QMainWindow, QTabWidget, QToolBar, QVBoxLayout, QWidget)
+
+from vsw.app import worker
+from vsw.app.banner import Banner
+from vsw.app.console import ConsoleDock
+from vsw.app.session import HINTS, Action, Session
+
+TOOLBAR = [(Action.OPEN, "Open", "Ctrl+O"), (Action.FIND_CENTRELINES, "Find centrelines", None),
+           (Action.PICK_ANEURYSM, "Pick aneurysm", None), (Action.DEPLOY, "Deploy", "Ctrl+D"),
+           (Action.EXPORT, "Export", "Ctrl+E")]
+TABS = ["Vessel", "Stent", "Display", "Results", "Simulation"]
+
+
+class _Bridge(QObject):
+    """Session listeners may run on the worker thread; this hands their messages to the GUI thread."""
+    message = Signal(str)
+
+
+class HybridWindow(QMainWindow):
+    def __init__(self, session: Session, viewer, settings: QSettings | None = None):
+        super().__init__()
+        self.session, self.viewer = session, viewer
+        self.settings = settings or QSettings("vsw", "vsw-app")
+        self.busy = self.closing = False
+        self.last_error: str | None = None
+        self.action_handlers: dict[Action, Callable[[], None]] = {}
+        self.setWindowTitle("vsw — virtual flow-diverter deployment")
+        self.setCentralWidget(viewer.widget())
+
+        bar = QToolBar("Workflow")
+        bar.setObjectName("workflow")
+        self.addToolBar(bar)
+        self.actions: dict[Action, QAction] = {}
+        for action, text, key in TOOLBAR:
+            qa = QAction(text, self)
+            if key:
+                qa.setShortcut(QKeySequence(key))
+            qa.triggered.connect(lambda _=False, a=action: self.run_action(a))
+            bar.addAction(qa)
+            self.actions[action] = qa
+        bar.addSeparator()
+        self.next_label = QLabel("")
+        self.busy_label = QLabel("")
+        bar.addWidget(self.next_label)
+        bar.addSeparator()
+        bar.addWidget(self.busy_label)
+
+        self.banner = Banner()
+        self.tabs = QTabWidget()
+        self.tab_for: dict[str, QWidget] = {}
+        for title in TABS:
+            self.set_tab(title, QWidget())
+        controls = QWidget()
+        col = QVBoxLayout(controls)
+        col.setContentsMargins(4, 4, 4, 4)
+        col.addWidget(self.banner)
+        col.addWidget(self.tabs, 1)
+        self.controls_dock = self._dock("Controls", "controls", controls, Qt.LeftDockWidgetArea)
+        self.properties_dock = self._dock("Properties", "properties", QLabel("—"), Qt.RightDockWidgetArea)
+        self.console_dock = ConsoleDock(self)
+        self.addDockWidget(Qt.BottomDockWidgetArea, self.console_dock)
+
+        file_menu = self.menuBar().addMenu("File")
+        file_menu.addAction(self.actions[Action.OPEN])
+        file_menu.addSeparator()
+        quit_action = file_menu.addAction("Quit")
+        quit_action.setShortcut(QKeySequence("Ctrl+Q"))
+        quit_action.triggered.connect(self.close)
+        view_menu = self.menuBar().addMenu("View")
+        for dock in (self.controls_dock, self.properties_dock, self.console_dock):
+            view_menu.addAction(dock.toggleViewAction())
+        help_menu = self.menuBar().addMenu("Help")
+        help_menu.addAction("Keyboard shortcuts").triggered.connect(self._log_shortcuts)
+
+        self._bridge = _Bridge(self)
+        self._bridge.message.connect(self.console_dock.log)
+        session.add_listener(self._bridge.message.emit)
+
+        self.resize(1500, 900)
+        if self.settings.value("geometry") is not None:
+            self.restoreGeometry(self.settings.value("geometry"))
+        if self.settings.value("state") is not None:
+            self.restoreState(self.settings.value("state"))
+        self.refresh()
+
+    # --- layout helpers ------------------------------------------------------------------------------
+    def _dock(self, title: str, name: str, widget: QWidget, area) -> QDockWidget:
+        dock = QDockWidget(title, self)
+        dock.setObjectName(name)
+        dock.setWidget(widget)
+        self.addDockWidget(area, dock)
+        return dock
+
+    def set_tab(self, title: str, widget: QWidget) -> None:
+        """Install (or replace) the widget for one of the fixed tabs."""
+        index = TABS.index(title)
+        if title in self.tab_for:
+            self.tabs.removeTab(index)
+            self.tab_for[title].deleteLater()
+        self.tabs.insertTab(index, widget, title)
+        self.tab_for[title] = widget
+
+    def set_properties(self, widget: QWidget) -> None:
+        self.properties_dock.setWidget(widget)
+
+    def _log_shortcuts(self):
+        self.console_dock.log("Shortcuts: Ctrl+O open · Ctrl+D deploy · Ctrl+E export · Esc cancel picking · "
+                              "F frame the stent (or the vessel) · Ctrl+Q quit")
+
+    # --- guidance -----------------------------------------------------------------------------------
+    def run_action(self, action: Action) -> None:
+        handler = self.action_handlers.get(action)
+        if handler is not None and self.actions[action].isEnabled():
+            handler()
+
+    def refresh(self) -> None:
+        s = self.session
+        nxt = s.next_action()
+        for action, qa in self.actions.items():
+            reason = s.blocked_reason(action)
+            qa.setEnabled(reason is None and not self.busy)
+            qa.setToolTip(reason or qa.text())
+            font = QFont(qa.font())
+            font.setBold(action == nxt)
+            qa.setFont(font)
+            qa.setProperty("next", action == nxt)
+        self.next_label.setText(HINTS[nxt])
+        self.busy_label.setText("working…" if self.busy else "")
+        for widget in list(self.tab_for.values()) + [self.properties_dock.widget()]:
+            if hasattr(widget, "refresh"):
+                widget.refresh()
+
+    # --- jobs and errors ----------------------------------------------------------------------------
+    def report_error(self, error: Exception) -> None:
+        self.last_error = f"{type(error).__name__}: {error}"
+        details = "".join(traceback.format_exception(error)) if error.__traceback__ else None
+        self.banner.show_message(str(error), "error")
+        self.console_dock.log(self.last_error, "error", details)
+        self.refresh()
+
+    def start_job(self, fn: Callable, on_done: Callable) -> bool:
+        """Run `fn` on a worker thread; False (and nothing started) while another job runs."""
+        if self.busy:
+            return False
+        self.viewer.disable_pick()   # a pick armed earlier must not change the session mid-job
+        self.busy, self.last_error = True, None
+        self.banner.clear()
+        self.refresh()
+
+        def done(result):
+            self.busy = False
+            try:
+                on_done(result)
+            except Exception as e:   # a display error must not go unseen
+                self.report_error(e)
+            finally:
+                self.refresh()
+                if self.closing:
+                    self.close()
+
+        def failed(error):
+            self.busy = False
+            self.report_error(error)
+            if self.closing:
+                self.close()
+
+        worker.run_job(self, fn, done, failed)
+        return True
+
+    def closeEvent(self, event):
+        if self.busy:
+            # Never block the GUI thread or exit under a running worker: finish the step, then close.
+            self.closing = True
+            self.busy_label.setText("finishing the current step, then closing…")
+            event.ignore()
+            return
+        self.settings.setValue("geometry", self.saveGeometry())
+        self.settings.setValue("state", self.saveState())
+        self.settings.sync()
+        worker.wait_all()
+        self.viewer.close()
+        event.accept()
