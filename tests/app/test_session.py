@@ -71,7 +71,7 @@ def test_set_aneurysm_suggests(tmp_path):
     s = _ready(tmp_path)
     s.set_aneurysm(np.array([0, 7.0, 0]))
     p = s.placement
-    assert np.allclose(p.aneurysm_point, [0, 7.0, 0]) and p.neck_span is not None
+    assert np.allclose(p.aneurysm_point, [0, 7.0, 0], atol=0.05) and p.neck_span is not None   # snapped onto the mesh
     assert p.s_start <= p.neck_span[0] - 3.0 + 1e-6 and p.s_end >= p.neck_span[1] + 3.0 - 1e-6
 
 
@@ -191,3 +191,17 @@ def test_preview_plan_changes_nothing(tmp_path):
     assert s.placement is before and said == []
     p = s.preview_plan(path_index=before.path_index, far_end_s=1.0)    # the braid would run past the start
     assert "vessel start" in p.blocked and s.placement is before
+
+
+def test_aneurysm_point_is_snapped_onto_the_wall_and_said_so(tmp_path):
+    # a marker appeared in empty space beside the vessel: whatever the source, the point must lie on the wall
+    msgs = []
+    s = _ready(tmp_path)
+    s.add_listener(msgs.append)
+    s.set_aneurysm(np.array([0, 10.0, 0]))                  # 3 mm beyond the sac's dome at (0, 7, 0)
+    d = np.min(np.linalg.norm(np.asarray(s.vessel.surface.points) - s.aneurysm_point, axis=1))
+    assert d < 0.3 and abs(s.aneurysm_point[1] - 7.0) < 0.3
+    assert any("off the vessel" in m for m in msgs)
+    msgs.clear()
+    s.set_aneurysm(np.array([0, 7.0, 0]))                   # on the wall: no message about moving it
+    assert not any("off the vessel" in m for m in msgs)

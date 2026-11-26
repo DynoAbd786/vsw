@@ -12,6 +12,7 @@ from vsw.pipeline import Deployment, _json, _versions, deploy_placement, write_o
 from vsw.placement import _centred, default_path, neck_on_path, place, suggest
 from vsw.vessel import default_roles, find_open_ends, load_surface, prepare_vessel
 
+SNAP_WARN = 1.0               # mm: an aneurysm point further than this from the wall is reported when snapped
 DEFAULT_FAR_END_OFFSET = 5.0   # mm past the chosen path's midpoint for the plan made before any aneurysm
 
 
@@ -197,7 +198,13 @@ class Session:
         if self.vessel is None:
             raise RuntimeError("find the centrelines first")
         self._clear_from(Step.ANEURYSM, "the aneurysm point changed")
-        self.aneurysm_point = np.asarray(point, float)
+        point = np.asarray(point, float)
+        surf = self.vessel.surface
+        on_wall = np.asarray(surf.find_closest_cell(point, return_closest_point=True)[1], float)   # on a facet
+        off = float(np.linalg.norm(on_wall - point))
+        if off > SNAP_WARN:   # a pick should land on the wall; say so if it did not, so it can be traced
+            self._emit(f"The aneurysm point was {off:.1f} mm off the vessel; moved onto the nearest wall")
+        self.aneurysm_point = on_wall
         self._emit("Aneurysm point set at " + ", ".join(f"{x:.2f}" for x in self.aneurysm_point))
         self.suggest_stent()
 

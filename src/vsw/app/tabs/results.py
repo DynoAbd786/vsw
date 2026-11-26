@@ -3,6 +3,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QTableWidget,
                                QTableWidgetItem)
@@ -20,8 +21,8 @@ class ChecksGroup(Group):
         self.table.setHorizontalHeaderLabels(["check", "kind", "result", "value", "limit"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.table.verticalHeader().setVisible(False)
-        self.table.setMinimumHeight(250)
-        self.layout_.addWidget(self.table, 1)   # the table takes the group's spare height
+        self.table.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)   # sized to its rows instead (_fit)
+        self.layout_.addWidget(self.table)
         self.summary = QLabel("")
         self.summary.setWordWrap(True)
         self.layout_.addWidget(self.summary)
@@ -42,6 +43,7 @@ class ChecksGroup(Group):
                 if colour is not None:
                     item.setForeground(colour)
                 self.table.setItem(i, j, item)
+        self._fit()
         if dep is None:
             self.summary.setText("")
         else:
@@ -54,6 +56,13 @@ class ChecksGroup(Group):
                 parts.append("Plan warnings: " + "; ".join(w.message for w in dep.placement.warnings) + ".")
             parts.append(f"Time: {sum(dep.timings.values()):.1f} s.")
             self.summary.setText(" ".join(parts))
+
+
+    def _fit(self) -> None:
+        """Exactly as tall as the header and rows: no scroll bar, no empty area, the summary right below."""
+        self.table.resizeRowsToContents()
+        h = self.table.horizontalHeader().height() + sum(self.table.rowHeight(i) for i in range(self.table.rowCount()))
+        self.table.setFixedHeight(h + 2 * self.table.frameWidth())
 
 
 class ExportGroup(Group):
@@ -108,7 +117,7 @@ class ResultsTab(Tab):
         self.window_ = window
         self.checks = ChecksGroup(window)
         self.export_group = ExportGroup(window)
-        super().__init__([self.checks, self.export_group], stretch=self.checks)
+        super().__init__([self.checks, self.export_group])
 
     def rows(self) -> list[tuple[str, bool]]:
         dep = self.window_.session.deployment

@@ -78,13 +78,19 @@ def test_results_list_openings_and_warnings(qtbot, prepared_hybrid):
 
 
 
-def test_checks_table_fills_the_height(qtbot, hybrid):
-    # full screen: the table stayed small and the spare height went under the groups
-    w, _ = hybrid
-    w.resize(1400, 1400)
+@pytest.mark.vmtk
+def test_checks_table_fits_its_rows(qtbot, prepared_hybrid):
+    # the table showed a scroll bar (or, stretched, a big empty area) and pushed the summary out of view:
+    # it should be exactly as tall as its rows, with the summary straight under it
+    w, fv = prepared_hybrid
+    w.resize(1200, 1400)
     w.show()
     w.tabs.setCurrentWidget(w.results_tab)
-    qtbot.waitUntil(lambda: w.results_tab.checks.table.height() > 0, timeout=2000)
+    _deploy(qtbot, w, fv)
     qtbot.wait(100)
-    tab_h = w.results_tab.height()
-    assert w.results_tab.checks.table.height() > 0.5 * tab_h
+    t = w.results_tab.checks.table
+    rows = sum(t.rowHeight(i) for i in range(t.rowCount())) + t.horizontalHeader().height()
+    assert not t.verticalScrollBar().isVisible()
+    assert rows <= t.height() <= rows + 12
+    summary = w.results_tab.checks.summary
+    assert summary.isVisible() and summary.height() >= summary.heightForWidth(summary.width())

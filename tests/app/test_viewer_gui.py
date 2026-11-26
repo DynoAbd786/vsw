@@ -210,3 +210,23 @@ def test_blocked_plan_is_drawn_red(qtbot):
     red = tuple(viewer._actors["plan"].prop.color)
     assert red != blue and red[0] > 0.7 and red[2] < 0.3
     viewer.close()
+
+
+def test_a_pick_that_misses_the_vessel_is_ignored(qtbot):
+    import numpy as np
+    # the aneurysm marker appeared in empty space: a click on the background still reported a point
+    from PySide6.QtCore import QPoint, Qt
+    v = _shown(qtbot)
+    got = []
+    v.enable_surface_pick(got.append)
+    w = v.widget()
+    qtbot.mouseClick(w, Qt.LeftButton, pos=QPoint(5, 5))          # a corner: background only
+    qtbot.wait(150)
+    assert got == []
+    x, y = _display_xy(v, (0.0, -2.0, 10.0))
+    ratio = w.devicePixelRatioF()
+    qtbot.mouseClick(w, Qt.LeftButton, pos=QPoint(int(x / ratio), int(w.height() - y / ratio)))
+    qtbot.waitUntil(lambda: len(got) == 1, timeout=2000)
+    p = got[0]
+    assert abs(np.hypot(p[0], p[1]) - 2.0) < 0.1                 # on the tube wall (r=2)
+    v.close()
