@@ -70,3 +70,52 @@ def test_device_needs_both_sizes(tmp_path):
     s.set_aneurysm(np.array([0, 7.0, 0]))
     with pytest.raises(ValueError):
         s.plan(diameter=4.0)
+
+
+def test_next_action_walks_the_workflow(tmp_path):
+    from vsw.app.session import Action
+    src = tmp_path / "side.vtp"
+    side_aneurysm().save(src)
+    s = Session()
+    assert s.next_action() == Action.OPEN
+    s.load(src)
+    assert s.next_action() == Action.FIND_CENTRELINES
+    s.prepare(inlet=_inlet(s))
+    assert s.next_action() == Action.PICK_ANEURYSM
+    s.set_aneurysm(np.array([0, 7.0, 0]))
+    assert s.next_action() == Action.DEPLOY
+    s.deploy()
+    assert s.next_action() == Action.EXPORT
+    s.export(tmp_path / "runs")
+    assert s.next_action() == Action.DONE
+
+
+def test_blocked_reasons(tmp_path):
+    from vsw.app.session import Action
+    s = Session()
+    assert s.blocked_reason(Action.OPEN) is None
+    assert s.blocked_reason(Action.FIND_CENTRELINES) == "Load a vessel first"
+    assert s.blocked_reason(Action.DEPLOY) == "Load a vessel first"     # always the first missing step
+    s = _ready(tmp_path)
+    assert s.blocked_reason(Action.DEPLOY) == "Mark the aneurysm first"
+    assert s.blocked_reason(Action.EXPORT) == "Mark the aneurysm first"
+    s = _ready(tmp_path, side_aneurysm(r=3.0, sac_r=4.0, sac_offset=6.0))
+    s.set_aneurysm(np.array([0, 10.0, 0]))
+    assert s.next_action() == Action.PLAN
+    assert s.blocked_reason(Action.DEPLOY).startswith("No device fits this plan:")
+
+
+def test_clearing_is_announced(tmp_path):
+    msgs = []
+    s = _ready(tmp_path)
+    s.add_listener(msgs.append)
+    s.set_aneurysm(np.array([0, 7.0, 0]))
+    s.deploy()
+    s.prepare(inlet=_inlet(s))
+    assert any(m.startswith("Cleared") and "deployment" in m and "aneurysm point" in m for m in msgs)
+    assert any("Deployed" in m for m in msgs)
+
+
+def test_hints_cover_every_action():
+    from vsw.app.session import HINTS, Action
+    assert set(HINTS) == set(Action) and HINTS[Action.OPEN] == "Next: open a vessel (Ctrl+O)"
