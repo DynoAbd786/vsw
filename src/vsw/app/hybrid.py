@@ -97,6 +97,9 @@ class HybridWindow(QMainWindow):
         self.stent_tab = StentTab(self)
         self.set_tab("Stent", self.stent_tab)
         self.action_handlers[Action.DEPLOY] = self.stent_tab.deploy.deploy
+        from vsw.app.tabs.display import DisplayTab
+        self.display_tab = DisplayTab(self)
+        self.set_tab("Display", self.display_tab)
 
         self.setAcceptDrops(True)
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.cancel_pick)
@@ -153,6 +156,9 @@ class HybridWindow(QMainWindow):
     def keyPressEvent(self, event):
         if event.key() == Qt.Key_Escape:   # also reached when a child widget has focus and ignores Esc
             self.cancel_pick()
+            return
+        if event.key() == Qt.Key_F and not event.modifiers():
+            self.viewer.frame("stent" if self.session.deployment is not None else "vessel")
             return
         super().keyPressEvent(event)
 

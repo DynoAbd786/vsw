@@ -31,7 +31,17 @@ class FakeViewer:
         if cb is not None:
             cb()
     def show_result(self, dep): self._rec("show_result", dep)
-    def set_layer_visible(self, name, visible): self._rec("set_layer_visible", name, visible)
+    def set_layer_visible(self, name, visible):
+        self._visible = getattr(self, "_visible", {})
+        self._visible[name] = bool(visible)
+        self._rec("set_layer_visible", name, visible)
+
+    def layer_visible(self, name):
+        return getattr(self, "_visible", {}).get(name, True)
+
+    def set_opacity(self, name, value): self._rec("set_opacity", name, round(value, 3))
+    def frame(self, name): self._rec("frame", name)
+    def screenshot(self, path): self._rec("screenshot", path)
 
     def enable_surface_pick(self, callback):
         self.pick_callback = callback

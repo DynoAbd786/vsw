@@ -48,3 +48,16 @@ def test_replay_runs_to_the_end_then_shows_the_result(qtbot):
     assert "envelope" in v.layers()
     qtbot.waitUntil(lambda: finished == [1], timeout=2000)
     v.close()
+
+
+def test_viewer_applies_remembered_visibility(qtbot):
+    from vsw.app.viewer import Viewer
+    v = Viewer()
+    qtbot.addWidget(v.widget())
+    v.widget().show()
+    v.set_layer_visible("vessel", False)
+    v.show_vessel(straight_tube())
+    assert v.layer_visible("vessel") is False and not v._actors["vessel"].GetVisibility()
+    v.frame("vessel")
+    v.set_opacity("vessel", 0.8)
+    v.close()

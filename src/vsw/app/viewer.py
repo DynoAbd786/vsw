@@ -15,6 +15,7 @@ class Viewer:
         self._qi = QtInteractor(parent)
         self._qi.set_background("white")
         self._actors: dict[str, object] = {}
+        self._visible: dict[str, bool] = {}
         self._vessel = None
         self._timer: QTimer | None = None
 
@@ -27,6 +28,33 @@ class Viewer:
     def _put(self, name: str, actor) -> None:
         self._drop(name)
         self._actors[name] = actor
+        self._apply_visibility(name)
+
+    def _apply_visibility(self, name: str) -> None:
+        """Layers the user hid stay hidden when they are redrawn with new results."""
+        if name == "stent" or name == "gaps":
+            if "stent" in self._actors:
+                self._actors["stent"].SetVisibility(self.layer_visible("stent"))
+                self._actors["stent"].mapper.scalar_visibility = self.layer_visible("gaps")
+            return
+        if name in self._actors:
+            self._actors[name].SetVisibility(self.layer_visible(name))
+        if name == "ends" and "ends-points" in self._qi.actors:
+            self._qi.actors["ends-points"].SetVisibility(self.layer_visible("ends"))
+
+    def layer_visible(self, name: str) -> bool:
+        return self._visible.get(name, True)
+
+    def set_opacity(self, name: str, value: float) -> None:
+        if name in self._actors:
+            self._actors[name].prop.opacity = float(value)
+            self._qi.render()
+
+    def frame(self, name: str) -> None:
+        actor = self._actors.get(name) or self._actors.get("vessel")
+        if actor is not None:
+            self._qi.reset_camera(bounds=actor.GetBounds())
+            self._qi.render()
 
     def _drop(self, *names: str) -> None:
         for name in names:
@@ -114,11 +142,8 @@ class Viewer:
         self._qi.render()
 
     def set_layer_visible(self, name: str, visible: bool) -> None:
-        if name == "gaps":
-            if "stent" in self._actors:
-                self._actors["stent"].mapper.scalar_visibility = visible
-        elif name in self._actors:
-            self._actors[name].SetVisibility(visible)
+        self._visible[name] = bool(visible)
+        self._apply_visibility(name)
         self._qi.render()
 
     def show_overlay(self, text: str | None) -> None:
