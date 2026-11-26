@@ -22,6 +22,80 @@ def _vmtk_reason():
     return _vmtk_state["reason"]
 
 
+# ---- VMTK result cache ---------------------------------------------------------------------------
+# Every VMTK job starts the VMTK env's Python (about 4.6 s for a test vessel's centrelines), and many tests
+# prepare the same deterministic shapes. Outside tests/test_bridge.py (which checks the real bridge), jobs
+# are answered from .pytest_cache when the same job, params, input meshes and vsw_vmtk code were seen
+# before. VSW_NO_VMTK_CACHE=1 turns it off; `pytest --cache-clear` empties it. Failures are never cached.
+_VMTK_SRC = Path(__file__).resolve().parents[1] / "src" / "vsw_vmtk"
+
+
+def _vmtk_cache_key(job, inputs, params) -> str:
+    import hashlib
+    import json
+
+    import numpy as np
+    import pyvista as pv
+    h = hashlib.sha256()
+    for f in sorted(_VMTK_SRC.glob("*.py")):
+        h.update(f.read_bytes())
+    h.update(job.encode())
+    h.update(json.dumps(params, sort_keys=True,
+                        default=lambda o: o.tolist() if hasattr(o, "tolist") else str(o)).encode())
+    for name in sorted(inputs):
+        m = pv.wrap(inputs[name])
+        h.update(name.encode())
+        h.update(np.ascontiguousarray(m.points, dtype=np.float64).tobytes())
+        h.update(np.ascontiguousarray(m.faces, dtype=np.int64).tobytes())
+    return h.hexdigest()
+
+
+def _cached_run_job(real, root: Path):
+    import json
+    import shutil
+    import tempfile
+
+    import pyvista as pv
+
+    def env_present() -> bool:  # a missing or broken VMTK env must still fail as it would without the cache
+        from vsw.bridge import find_vmtk_python
+        try:
+            return Path(str(find_vmtk_python())).exists()
+        except Exception:
+            return False
+
+    def run_job(job, inputs, params, timeout=300.0):
+        if (job == "version" or "tests/test_bridge.py" in os.environ.get("PYTEST_CURRENT_TEST", "")
+                or not env_present()):
+            return real(job, inputs, params, timeout)
+        d = root / _vmtk_cache_key(job, inputs, params)
+        if (d / "info.json").exists():
+            info = json.loads((d / "info.json").read_text())
+            return {n: pv.read(d / f"{n}.vtp") for n in info.pop("_outputs")}, info
+        outputs, info = real(job, inputs, params, timeout)
+        tmp = Path(tempfile.mkdtemp(dir=root))      # write aside, then rename: safe with parallel workers
+        for n, mesh in outputs.items():
+            pv.wrap(mesh).save(tmp / f"{n}.vtp")
+        (tmp / "info.json").write_text(json.dumps({**info, "_outputs": sorted(outputs)}))
+        try:
+            tmp.rename(d)
+        except OSError:                              # another worker stored it first
+            shutil.rmtree(tmp, ignore_errors=True)
+        return outputs, info
+    return run_job
+
+
+def pytest_configure(config):
+    if os.environ.get("VSW_NO_VMTK_CACHE") or config.cache is None:
+        return
+    import vsw.bridge
+    import vsw.vessel
+    root = Path(config.cache.mkdir("vsw-vmtk"))
+    cached = _cached_run_job(vsw.bridge.run_job, root)
+    vsw.bridge.run_job = cached
+    vsw.vessel.run_job = cached
+
+
 def pytest_runtest_setup(item):
     if item.get_closest_marker("vmtk"):
         reason = _vmtk_reason()

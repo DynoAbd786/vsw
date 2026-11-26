@@ -20,6 +20,9 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# 8 workers, one test file per worker (shared fixtures are built once per file): 6:15 -> about 1:05
+# together with the VMTK result cache in tests/conftest.py. Use -n 0 to run serially.
+addopts = "-n 8 --dist loadfile"
 markers = [
   "vmtk: needs the vsw-vmtk environment (skipped with the reason when it is unavailable)",
   "data: needs the Aneurisk data folder (VSW_DATA)",

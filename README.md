@@ -95,8 +95,8 @@ them back); the layout and folders are remembered.
 conda run -n vsw vsw deploy vessel.stl --aneurysm X,Y,Z --out runs
 conda run -n vsw vsw points path/to/models --out runs/points
 conda run -n vsw vsw batch path/to/models --points points.csv --out runs/batch
-conda run -n vsw pytest
-VSW_GUI=1 conda run -n vsw pytest tests/app   # also the tests that open real windows
+conda run -n vsw pytest   # about 1 min; VMTK results are cached in .pytest_cache (VSW_NO_VMTK_CACHE=1 skips it)
+VSW_GUI=1 conda run -n vsw pytest -n 0 tests/app   # also the tests that open real windows, one at a time
 python scripts/view.py runs/try/0065          # open the newest result in a 3D window
 ```
 

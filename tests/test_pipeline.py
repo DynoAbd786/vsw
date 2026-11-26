@@ -70,3 +70,14 @@ def test_deploy_placement_matches_deploy_case(side_vessel):
     assert [c.name for c in dep.checks] == ["no_penetration", "apposition", "wire_lengths", "spacing", "kinks",
                                             "converged", "outputs", "aneurysm_opening"]
     assert 0.15 < dep.coverage < 0.4 and dep.fluid is not None
+
+
+def test_vmtk_version_is_asked_once_per_process(monkeypatch):
+    import vsw.bridge
+    from vsw import pipeline
+    calls = []
+    monkeypatch.setattr(vsw.bridge, "run_job", lambda *a, **k: calls.append(a) or ({}, {"vmtk": "x"}))
+    pipeline._vmtk_env_version.cache_clear()
+    v1, v2 = pipeline._versions(), pipeline._versions()
+    assert v1["vmtk_env"] == v2["vmtk_env"] == {"vmtk": "x"}
+    assert len(calls) == 1

@@ -1,4 +1,5 @@
 """One vessel end to end: load, prepare, place, expand, braid, export, check. Never raises."""
+import functools
 import json
 import subprocess
 import time
@@ -64,6 +65,16 @@ class RunResult:
     metrics: dict
 
 
+@functools.lru_cache(maxsize=1)
+def _vmtk_env_version() -> dict:
+    """The VMTK env's versions, asked once per process (each ask starts that env's Python)."""
+    try:
+        from vsw.bridge import run_job
+        return run_job("version", {}, {})[1]
+    except Exception as e:
+        return {"error": str(e)}
+
+
 def _versions() -> dict:
     import manifold3d  # noqa: F401
     import pyvista
@@ -72,11 +83,7 @@ def _versions() -> dict:
     from importlib.metadata import version
     out = {"vsw": __version__, "vtk": vtk.vtkVersion.GetVTKVersion(), "pyvista": pyvista.__version__,
            "warp": warp.__version__, "manifold3d": version("manifold3d")}
-    try:
-        from vsw.bridge import run_job
-        out["vmtk_env"] = run_job("version", {}, {})[1]
-    except Exception as e:
-        out["vmtk_env"] = {"error": str(e)}
+    out["vmtk_env"] = dict(_vmtk_env_version())
     try:
         repo = Path(__file__).resolve().parents[2]
         out["git_commit"] = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True,

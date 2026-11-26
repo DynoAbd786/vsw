@@ -16,6 +16,7 @@ dependencies:
   - scipy
   - meshio
   - pytest
+  - pytest-xdist=3.8   # parallel tests (pyproject sets -n 8 --dist loadfile)
   - pytest-qt=4.5   # Qt widget tests (desktop app)
   - pip
   # manifold3d is not on conda-forge; setup_envs.sh installs it with `pip install --no-deps`
