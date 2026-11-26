@@ -135,10 +135,16 @@ def _step(x: wp.array(dtype=wp.vec3), x_new: wp.array(dtype=wp.vec3), centres: w
 
 
 def expand(envelope: Envelope, field: WallField, device: BraidedDevice, max_steps: int = 20000,
-           tol: float = 1e-5, frame_every: int = 25) -> ExpansionResult:
+           tol: float = 1e-5, frame_every: int = 25,
+           release_span: tuple[float, float] | None = None) -> ExpansionResult:
     """Unsheathing: every ring starts in the microcatheter at the crimped radius; rings are released one at a
     time from the downstream (far) end, as the device is pushed out, and each released ring expands until
-    it touches the wall or reaches the rated radius. Converged once all are out and nothing moves."""
+    it touches the wall or reaches the rated radius. Converged once all are out and nothing moves.
+
+    `release_span` (u_lo, u_hi): only rings in it are released one by one. Rings downstream of it are
+    released at the first step and rings upstream of it at once when the front reaches u_lo: outside the
+    stent's span the envelope is only room for the braid to lengthen into, and releasing it ring by ring
+    tripled the steps and frames."""
     t0 = time.time()
     dev = field.device
     n_u, n_v = len(envelope.u), envelope.n_v
@@ -150,11 +156,16 @@ def expand(envelope: Envelope, field: WallField, device: BraidedDevice, max_step
     state = wp.full(n, SHEATHED, dtype=wp.int32, device=dev)
     moved = wp.zeros(n, dtype=float, device=dev)
     every = release_interval(envelope, device)
+    if release_span is None:
+        lo_row, hi_row = 0, n_u - 1
+    else:
+        lo_row = int(np.clip(np.searchsorted(envelope.u, release_span[0]), 0, n_u - 1))
+        hi_row = int(np.clip(np.searchsorted(envelope.u, release_span[1]), lo_row, n_u - 1))
     frames, fronts = [envelope.points.astype(np.float32)], [n_u]
     converged, steps, front = False, 0, n_u
     for steps in range(1, max_steps + 1):
         if front > 0 and (steps - 1) % every == 0:
-            front -= 1
+            front = hi_row if front == n_u else front - 1 if front > lo_row else 0
             wp.launch(_release, dim=n, inputs=[state, front * n_v], device=dev)
         wp.launch(_step, dim=n, inputs=[x, x_new, c, t, state, moved, field.mesh.id, n_u, n_v, STEP, SMOOTH,
                                         device.wire_radius, device.rated_envelope_radius], device=dev)

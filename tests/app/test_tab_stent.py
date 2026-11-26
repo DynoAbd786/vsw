@@ -152,3 +152,17 @@ def test_dragging_off_the_vessel_explains_live(qtbot, prepared_hybrid):
     g.slider.setValue(10)                                        # 1 mm: the stent would run off the start
     qtbot.waitUntil(lambda: "vessel end" in g.summary.text(), timeout=2000)
     assert w.banner.text() == "" and w.session.plan_error is None
+
+
+def test_redeploy_clears_the_old_replay_and_dragging_pauses_it(qtbot, prepared_hybrid):
+    w, _ = prepared_hybrid
+    _pick(w)
+    w.run_action(Action.DEPLOY)
+    qtbot.waitUntil(lambda: not w.busy and w.session.deployment is not None, timeout=90000)
+    player = w.stent_tab.deploy.player
+    assert player.playing
+    w.stent_tab.placement.slider.sliderPressed.emit()      # grabbing Position: the replay would fight the preview
+    assert not player.playing
+    w.stent_tab.deploy.deploy()                            # deploy again: the old replay must not be held
+    assert player.n == 0 and player.dep is None
+    qtbot.waitUntil(lambda: not w.busy, timeout=90000)

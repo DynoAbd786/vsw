@@ -111,3 +111,16 @@ def test_replay_braids_follow_the_unsheathing(side_vessel):
     assert radius(frames[-1]).max() > 1.9                        # open at the end
     lengths = [np.linalg.norm(np.diff(w, axis=0), axis=1).sum() for w in frames[-1]]
     assert np.allclose(lengths, p.device.wire_length, rtol=0.01)
+
+
+@pytest.mark.vmtk
+def test_braid_running_past_the_vessel_start_is_out_of_range(straight_vessel):
+    # review: the braid is laid upstream now, so it can only run off at the vessel start
+    from helpers import fixed_placement
+    from vsw.device import BraidedDevice
+    from vsw.pipeline import deploy_placement
+    from vsw.placement import OutOfDeviceRange
+    p = fixed_placement(straight_vessel, BraidedDevice(5.0, 35.0), 5.0, 40.0)   # oversized: it lengthens a lot
+    with pytest.raises(OutOfDeviceRange) as e:
+        deploy_placement(straight_vessel, p)
+    assert e.value.reason == "vessel end" and "vessel start" in str(e.value)

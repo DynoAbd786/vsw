@@ -21,15 +21,20 @@ class Viewer:
         # The original app's control: click a point on the vessel and the view rotates about it.
         self._picking = False
         self._press = None
+        self._press_picking = False
         self._qi.iren.add_observer("LeftButtonPressEvent", self._on_press)
         self._qi.iren.add_observer("LeftButtonReleaseEvent", self._on_release)
 
     def _on_press(self, *_):
         self._press = self._qi.iren.get_event_position()
+        self._press_picking = self._picking   # the pick fires on this press and may disarm itself there
 
     def _on_release(self, *_):
         x, y = self._qi.iren.get_event_position()
         press, self._press = self._press, None
+        if self._press_picking:
+            self._press_picking = False
+            return
         if press is not None and max(abs(x - press[0]), abs(y - press[1])) <= CLICK_PX:
             self._click_at(x, y)
 
@@ -167,10 +172,15 @@ class Viewer:
 
     def show_result(self, dep) -> None:
         self._drop("plan", "replay", "catheter")
-        stent = dep.stent.copy()
-        if self._vessel is not None:
-            stent = stent.compute_implicit_distance(self._vessel)
-            stent["gap to wall (mm)"] = np.abs(stent["implicit_distance"])
+        cached = getattr(self, "_result_cache", None)
+        if cached is not None and cached[0] is dep.stent and cached[1] is self._vessel:
+            stent = cached[2]   # the replay's last frame redraws this on every loop: colour it once
+        else:
+            stent = dep.stent.copy()
+            if self._vessel is not None:
+                stent = stent.compute_implicit_distance(self._vessel)
+                stent["gap to wall (mm)"] = np.abs(stent["implicit_distance"])
+            self._result_cache = (dep.stent, self._vessel, stent)
         self._put("stent", self._qi.add_mesh(stent, scalars="gap to wall (mm)" if self._vessel is not None else None,
                                              clim=[0, 0.5], cmap="turbo", color=STENT, smooth_shading=True,
                                              pickable=False, scalar_bar_args={"title": "wire gap to wall (mm)"}))

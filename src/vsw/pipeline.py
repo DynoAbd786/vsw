@@ -153,7 +153,9 @@ def deploy_placement(vessel, placement) -> Deployment:
     dev = placement.device
     env = make_envelope(placement)
     field = WallField(vessel.capped)
-    res = bridge_openings(expand(env, field, dev), env, field, dev)
+    margin = 0.2 * (placement.s_end - placement.s_start)   # the braid can lengthen past the planned start
+    res = bridge_openings(expand(env, field, dev, release_span=(placement.s_start - margin, placement.s_end)),
+                          env, field, dev)
     neck_rows = (env.u >= placement.neck_span[0]) & (env.u <= placement.neck_span[1])
     labels = classify_openings(res, placement.aneurysm_point, neck_rows=neck_rows, field=field,
                                wire_radius=dev.wire_radius)
@@ -161,9 +163,9 @@ def deploy_placement(vessel, placement) -> Deployment:
     try:
         braid = lay_braid(res.points, env.u, dev, placement.s_end, toward=-1)   # far end grips first
     except BraidError as e:
-        if env.u[-1] >= placement.path.length - 1e-6:   # the vessel ends before the braid does
-            raise OutOfDeviceRange("vessel end", f"{e}; the vessel ends {placement.path.length - placement.s_start:.1f} mm "
-                                                 f"past the stent start") from e
+        if env.u[0] <= 1e-6:   # laid upstream from the far end: only the vessel start can stop it
+            raise OutOfDeviceRange("vessel end", f"{e}; the vessel starts {placement.s_end:.1f} mm before the stent's "
+                                                 f"far end, too close for this device to open fully") from e
         raise
     # Wires run between envelope grid points, so at a sharp aneurysm rim they can cut the wall; touching
     # exactly also cuts off fluid pockets in the solid.

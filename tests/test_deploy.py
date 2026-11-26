@@ -168,3 +168,17 @@ def test_unsheathing_opens_the_far_end_first(straight_vessel):
     assert radius[~released].max() < 0.31                                 # still crimped in the catheter
     assert radius[-60:-20].mean() > 1.9          # the far end is open (tube r=2; the last 20 rings meet the cap)
     assert r.converged and (r.state[20:-20] == CONTACT).mean() > 0.99      # and the end result is unchanged
+
+
+def test_rings_are_released_one_by_one_only_across_the_stent(straight_vessel):
+    # review: releasing the whole upstream envelope ring by ring doubled the steps and frames for nothing
+    dev = BraidedDevice(4.5, 10.0)
+    env = make_envelope(fixed_placement(straight_vessel, dev, 30, 40))
+    field = WallField(straight_vessel.capped)
+    whole = expand(env, field, dev)
+    span = expand(env, field, dev, release_span=(28.0, 40.0))
+    row = lambda s: int(np.searchsorted(env.u, s))
+    assert span.front[1] <= row(40.0)                          # everything downstream of the far end at once
+    assert not np.any((span.front > 0) & (span.front < row(28.0) - 1))   # upstream of the span: at once too
+    assert span.steps < 0.7 * whole.steps and span.converged
+    assert np.allclose(span.points[row(31):row(39)], whole.points[row(31):row(39)], atol=0.002)

@@ -86,6 +86,7 @@ class PlacementGroup(Group):
         self._live.timeout.connect(self._preview_now)
         self.slider.sliderReleased.connect(lambda: self.set_centre(self.slider.value() / TICKS_PER_MM))
         self.slider.valueChanged.connect(self._slider_moved)
+        self.slider.sliderPressed.connect(lambda: self.tab.deploy.player.pause())   # the replay would fight the preview
         self.path_box.activated.connect(self._path_changed)
 
     def set_centre(self, s: float) -> None:
@@ -204,6 +205,7 @@ class DeployGroup(Group):
 
     def deploy(self) -> None:
         session = self.session
+        self.player.clear()      # don't hold the old deployment's frames while the new one is computed
 
         def job():
             dep = session.deploy()

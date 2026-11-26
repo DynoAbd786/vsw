@@ -151,3 +151,42 @@ def test_real_mouse_click_sets_the_rotation_centre(qtbot):
     qtbot.waitUntil(lambda: "focus" in v.layers(), timeout=2000)
     assert abs(np.array(w.camera.focal_point)[2] - 10.0) < 0.5
     v.close()
+
+
+def test_picking_does_not_move_the_rotation_centre(qtbot):
+    # review: the pick fires on press and the app disarms it there, so the release then counted as a click
+    import numpy as np
+    from PySide6.QtCore import QPoint, Qt
+    v = _shown(qtbot)
+    got = []
+    v.enable_surface_pick(lambda p: (got.append(p), v.disable_pick()))
+    before = np.array(v.widget().camera.focal_point)
+    x, y = _display_xy(v, (0.0, -2.0, 10.0))
+    w = v.widget()
+    ratio = w.devicePixelRatioF()
+    qtbot.mouseClick(w, Qt.LeftButton, pos=QPoint(int(x / ratio), int(w.height() - y / ratio)))
+    qtbot.waitUntil(lambda: len(got) == 1, timeout=2000)
+    qtbot.wait(100)
+    assert np.allclose(v.widget().camera.focal_point, before) and "focus" not in v.layers()
+    v.close()
+
+
+def test_result_gap_colouring_is_computed_once_per_deployment(qtbot, monkeypatch):
+    # review: the replay's last frame redrew the result, recomputing the gap on every loop
+    from types import SimpleNamespace
+    from vsw.app.viewer import Viewer
+    calls = []
+    real = pv.PolyData.compute_implicit_distance
+    monkeypatch.setattr(pv.PolyData, "compute_implicit_distance",
+                        lambda self, *a, **k: calls.append(1) or real(self, *a, **k))
+    v = Viewer()
+    qtbot.addWidget(v.widget())
+    v.widget().show()
+    v.show_vessel(straight_tube())
+    dep = SimpleNamespace(stent=pv.Sphere(radius=1.0))
+    for _ in range(3):
+        v.show_result(dep)
+    assert len(calls) == 1
+    v.show_result(SimpleNamespace(stent=pv.Sphere(radius=1.2)))   # a new deployment is coloured afresh
+    assert len(calls) == 2
+    v.close()
