@@ -70,6 +70,8 @@ class EndsPanel(Panel):
 
     def _pick(self, inlet: bool):
         def got(point):
+            if self.window_.busy:
+                return
             if inlet:
                 self.inlet_seed = np.asarray(point)
             else:
@@ -86,6 +88,8 @@ class EndsPanel(Panel):
         inlet = self.selected_inlet()
 
         def done(_):
+            self.viewer.show_aneurysm(None)
+            self.viewer.show_plan(None)     # also drops a replay or a drawn stent
             self.viewer.show_centrelines(s.vessel.centrelines)
             self.viewer.show_ends(s.ends, s.inlet)
             self.window_.go_to(Step.ANEURYSM)

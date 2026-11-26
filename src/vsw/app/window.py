@@ -2,7 +2,7 @@
 from typing import Callable
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QApplication, QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
+from PySide6.QtWidgets import (QLabel, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
                                QSplitter, QStackedWidget)
 
 from vsw.app import worker
@@ -18,6 +18,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.session, self.viewer = session, viewer
         self.busy = False
+        self.closing = False
         self.last_error: str | None = None
         self.setWindowTitle("vsw — virtual flow-diverter deployment")
         self.steps = QListWidget()
@@ -49,6 +50,7 @@ class MainWindow(QMainWindow):
         self.export_panel = ExportPanel(self)
         self.add_panel(Step.EXPORT, self.export_panel)
         self.steps.currentRowChanged.connect(self.panels.setCurrentIndex)
+        self.steps.currentRowChanged.connect(lambda _: self.viewer.disable_pick())
         split = QSplitter(Qt.Horizontal)
         split.addWidget(self.steps)
         split.addWidget(viewer.widget())
@@ -91,6 +93,7 @@ class MainWindow(QMainWindow):
         """Run `fn` on a worker thread; False (and nothing started) while another job runs."""
         if self.busy:
             return False
+        self.viewer.disable_pick()   # a pick armed earlier must not change the session mid-job
         self.busy, self.last_error = True, None
         self.refresh()
 
@@ -100,9 +103,15 @@ class MainWindow(QMainWindow):
                 on_done(result)
             finally:
                 self.refresh()
+                if self.closing:
+                    self.close()
 
         def failed(error):
             self.busy = False
+            if self.closing:              # no dialog while closing
+                self.last_error = f"{type(error).__name__}: {error}"
+                self.close()
+                return
             self.show_error(error)
 
         worker.run_job(self, fn, done, failed)
@@ -114,7 +123,12 @@ class MainWindow(QMainWindow):
         QMessageBox.warning(self, "vsw", str(error))
 
     def closeEvent(self, event):
+        if self.busy:
+            # Never block the GUI thread or exit under a running worker: finish the step, then close.
+            self.closing = True
+            self.statusBar().showMessage("finishing the current step, then closing…")
+            event.ignore()
+            return
         worker.wait_all()
-        QApplication.processEvents()   # deliver the finished job's callback before closing
         self.viewer.close()
         event.accept()

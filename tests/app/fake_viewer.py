@@ -21,7 +21,15 @@ class FakeViewer:
     def show_centrelines(self, centrelines): self._rec("show_centrelines", centrelines)
     def show_aneurysm(self, point): self._rec("show_aneurysm", point)
     def show_plan(self, placement): self._rec("show_plan", placement)
-    def play_expansion(self, frames, interval_ms=30): self._rec("play_expansion", frames)
+    def play_expansion(self, frames, interval_ms=30, on_finished=None):
+        """Like the real replay, finishes later: call finish_replay() to end it."""
+        self._rec("play_expansion", frames)
+        self._on_finished = on_finished
+
+    def finish_replay(self):
+        cb, self._on_finished = getattr(self, "_on_finished", None), None
+        if cb is not None:
+            cb()
     def show_result(self, dep): self._rec("show_result", dep)
     def set_layer_visible(self, name, visible): self._rec("set_layer_visible", name, visible)
 

@@ -39,6 +39,8 @@ class AneurysmPanel(Panel):
         self.pick(point)
 
     def pick(self, point: np.ndarray) -> None:
+        if self.window_.busy:          # a click that arrives while a job runs must not change its inputs
+            return
         self.window_.plan_panel.reset()
         self.session.set_aneurysm(np.asarray(point, float))
         self.viewer.show_aneurysm(self.session.aneurysm_point)

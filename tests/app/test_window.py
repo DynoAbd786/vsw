@@ -37,10 +37,29 @@ def test_job_error_is_shown_and_cleared(qtbot, monkeypatch):
     assert "division" in w.last_error
 
 
-def test_close_waits_for_running_job(qtbot):
+def test_close_during_a_job_finishes_it_then_closes(qtbot, monkeypatch):
+    # review: close blocked the GUI for up to 60 s and could exit with the worker still running
+    from PySide6.QtWidgets import QMessageBox
+    shown = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: shown.append(a))
     w = _window(qtbot)
+    w.show()
     done = []
-    w.start_job(lambda: time.sleep(0.5) or 1, lambda r: done.append(r))
-    w.close()                                  # must block until the worker thread has finished
-    assert not w.busy and QThreadPool.globalInstance().activeThreadCount() == 0
-    qtbot.waitUntil(lambda: done == [1], timeout=2000)
+    w.start_job(lambda: time.sleep(1.0) or 1, lambda r: done.append(r))
+    t = time.time()
+    w.close()
+    assert time.time() - t < 0.5 and w.isVisible()     # no freeze: the window waits for the job instead
+    qtbot.waitUntil(lambda: not w.isVisible(), timeout=5000)
+    assert done == [1] and QThreadPool.globalInstance().activeThreadCount() == 0
+
+
+def test_failure_while_closing_shows_no_dialog(qtbot, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    shown = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *a, **k: shown.append(a))
+    w = _window(qtbot)
+    w.show()
+    w.start_job(lambda: time.sleep(0.5) or 1 / 0, lambda r: None)
+    w.close()
+    qtbot.waitUntil(lambda: not w.isVisible(), timeout=5000)
+    assert shown == []

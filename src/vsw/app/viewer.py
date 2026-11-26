@@ -32,6 +32,8 @@ class Viewer:
         for name in names:
             if name in self._actors:
                 self._qi.remove_actor(self._actors.pop(name), render=False)
+            if name == "ends":   # add_point_labels also adds a "<name>-points" actor of its own
+                self._qi.remove_actor("ends-points", render=False)
 
     def show_vessel(self, surface) -> None:
         self._drop("ends", "centrelines", "aneurysm", "plan", "envelope", "stent")
@@ -46,7 +48,7 @@ class Viewer:
             return
         pts = np.array([e.centre for e in ends])
         labels = [("inlet " if i == inlet else "") + f"{i}: r {e.radius:.2f} mm" for i, e in enumerate(ends)]
-        self._put("ends", self._qi.add_point_labels(pts, labels, point_size=8, font_size=11,
+        self._put("ends", self._qi.add_point_labels(pts, labels, point_size=8, font_size=11, name="ends",
                                                     point_color="tab:green", shape_opacity=0.3))
         self._qi.render()
 
@@ -75,7 +77,7 @@ class Viewer:
         closed = np.concatenate([frame, frame[:, :1]], axis=1)
         return pv.StructuredGrid(closed[..., 0], closed[..., 1], closed[..., 2])
 
-    def play_expansion(self, frames: np.ndarray, interval_ms: int = 30) -> None:
+    def play_expansion(self, frames: np.ndarray, interval_ms: int = 30, on_finished=None) -> None:
         self._drop("plan", "stent")
         if self._timer is not None:
             self._timer.stop()
@@ -87,6 +89,8 @@ class Viewer:
             state["i"] += 1
             if state["i"] >= len(frames):
                 self._timer.stop()
+                if on_finished is not None:
+                    on_finished()
                 return
             closed = np.concatenate([frames[state["i"]], frames[state["i"]][:, :1]], axis=1)
             grid.points = closed.transpose(1, 0, 2).reshape(-1, 3)   # StructuredGrid point order: rows fastest

@@ -17,7 +17,7 @@ def test_load_and_prepare_via_panels(qtbot, tmp_path):
     qtbot.addWidget(w)
     w.load_panel.open_path(src)
     qtbot.waitUntil(lambda: w.step_enabled(Step.ENDS) and not w.busy, timeout=20000)
-    assert fv.calls[0][0] == "show_vessel"
+    assert [c[0] for c in fv.calls if c[0] != "disable_pick"][0] == "show_vessel"
     assert w.ends_panel.row_count() == 2
     w.ends_panel.choose_inlet_near(np.array([0, 0, -18.0]))
     w.ends_panel.find_centrelines()

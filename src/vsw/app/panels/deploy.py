@@ -23,8 +23,7 @@ class DeployPanel(Panel):
 
     def deploy(self) -> None:
         def done(dep):
-            self.viewer.play_expansion(dep.expansion.frames)
-            self.viewer.show_result(dep)
+            self.viewer.play_expansion(dep.expansion.frames, on_finished=lambda: self.viewer.show_result(dep))
             self.window_.go_to(Step.INSPECT)
 
         self.window_.start_job(self.session.deploy, done)
@@ -32,8 +31,7 @@ class DeployPanel(Panel):
     def replay(self) -> None:
         dep = self.session.deployment
         if dep is not None:
-            self.viewer.play_expansion(dep.expansion.frames)
-            self.viewer.show_result(dep)
+            self.viewer.play_expansion(dep.expansion.frames, on_finished=lambda: self.viewer.show_result(dep))
 
     def refresh(self) -> None:
         s, busy = self.session, self.window_.busy
