@@ -203,3 +203,17 @@ def test_cli_blocked_far_end_exits_2(tmp_path):
     side_aneurysm().save(src)
     assert main(["deploy", str(src), "--far-end", "100", "--path", "0", "--inlet-near", "0,0,-18",
                  "--out", str(tmp_path / "runs")]) == 2
+
+
+
+@pytest.mark.vmtk
+def test_far_end_placement_keeps_the_marked_aneurysm(tmp_path):
+    # review I4: placing by far end dropped the neck, so Auto ignored the opening and nothing warned
+    from vsw.pipeline import deploy_case
+    src = tmp_path / "side.vtp"
+    side_aneurysm().save(src)
+    r = deploy_case(src, np.array([0, 7.0, 0]), tmp_path, inlet_near=np.array([0, 0, -18.0]), far_end=19.0,
+                    path_index=0)                                   # the far end sits inside the opening
+    pm = r.metrics["placement"]
+    assert pm["neck_span"] is not None
+    assert "length" in [w["code"] for w in pm["warnings"]]

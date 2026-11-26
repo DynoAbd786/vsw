@@ -19,7 +19,7 @@ from vsw.deploy import ANEURYSM_OPENING, BRANCH_OPENING, bridge_openings, classi
 from vsw.device import BraidedDevice
 from vsw.export import FluidError, fluid_solid, stent_mesh, write_combined, write_fluid
 from vsw.field import WallField
-from vsw.placement import _centred, default_path, place, suggest
+from vsw.placement import _centred, default_path, neck_on_path, place, suggest
 from vsw.vessel import load_surface, prepare_vessel
 
 
@@ -264,8 +264,8 @@ def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, 
                                    f"(paths: {', '.join(f'{i}->{o}' for i, o in pairs)})")
             path_index = pairs.index((from_inlet, to_outlet))
         if far_end is not None:
-            placement = place(vessel, default_path(vessel) if path_index is None else path_index, far_end, device,
-                              aneurysm_point)
+            i = default_path(vessel) if path_index is None else path_index
+            placement = place(vessel, i, far_end, device, aneurysm_point, neck_on_path(vessel, i, aneurysm_point))
         elif aneurysm_point is not None:
             placement = suggest(vessel, aneurysm_point, path_index)
             if device is not None or centre_s is not None:

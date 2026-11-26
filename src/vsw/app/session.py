@@ -9,7 +9,7 @@ import numpy as np
 from vsw.aneurysm import guess_aneurysm_point
 from vsw.device import BraidedDevice
 from vsw.pipeline import Deployment, _json, _versions, deploy_placement, write_outputs
-from vsw.placement import _centred, default_path, place, suggest
+from vsw.placement import _centred, default_path, neck_on_path, place, suggest
 from vsw.vessel import default_roles, find_open_ends, load_surface, prepare_vessel
 
 DEFAULT_FAR_END_OFFSET = 5.0   # mm past the chosen path's midpoint for the plan made before any aneurysm
@@ -221,7 +221,8 @@ class Session:
         i = path_index if path_index is not None else (self.placement.path_index if self.placement else
                                                         default_path(self.vessel))
         path = self.vessel.paths[i]
-        neck = self.placement.neck_span if self.placement is not None and self.placement.path_index == i else None
+        neck = (self.placement.neck_span if self.placement is not None and self.placement.path_index == i
+                else neck_on_path(self.vessel, i, self.aneurysm_point))
         if far_end_s is not None:
             return place(self.vessel, i, min(float(far_end_s), path.length), device, self.aneurysm_point, neck)
         if centre_s is not None:

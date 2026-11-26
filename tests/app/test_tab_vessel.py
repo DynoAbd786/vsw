@@ -126,3 +126,40 @@ def test_suggest_a_stent_button_fills_controls(qtbot, prepared_hybrid):
     p = w.session.placement
     assert p.s_end == pytest.approx(suggested.s_end) and p.neck_span is not None
     assert w.stent_tab.placement.slider.value() == round(p.s_end * 10)
+
+
+
+def test_roles_stay_editable_without_an_inlet(qtbot, hybrid, tmp_path):
+    # review C1: labelling every end Outlet disabled the role combos with the rest of the group
+    w, _ = hybrid
+    src = tmp_path / "side.vtp"
+    side_aneurysm().save(src)
+    w.vessel_tab.load.open_path(src)
+    qtbot.waitUntil(lambda: w.session.surface is not None and not w.busy, timeout=10000)
+    g = w.vessel_tab.ends
+    g.role_box(w.session.end_roles.index("inlet")).setCurrentText("Outlet")
+    assert not w.actions[Action.FIND_CENTRELINES].isEnabled()
+    assert all(g.role_box(k).isEnabled() for k in range(g.row_count()))
+    g.role_box(0).setCurrentText("Inlet")
+    assert w.actions[Action.FIND_CENTRELINES].isEnabled()
+
+
+def test_closed_surface_takes_several_inlet_seeds(qtbot, hybrid, tmp_path, monkeypatch):
+    # review I7: spec goal 1, Pick inlet can be repeated for several inlets
+    w, fv = hybrid
+    src = tmp_path / "closed.vtp"
+    pv_closed = __import__("pyvista").Sphere(radius=5.0)
+    pv_closed.save(src)
+    w.vessel_tab.load.open_path(src)
+    qtbot.waitUntil(lambda: w.session.surface is not None and not w.busy, timeout=10000)
+    g = w.vessel_tab.ends
+    for point, inlet in (((0, 0, -5.0), True), ((0, 5.0, 0), True), ((0, 0, 5.0), False)):
+        g._pick(inlet)
+        fv.pick_callback(np.array(point))
+    seen = {}
+    monkeypatch.setattr(w.session, "prepare", lambda seeds=None, **k: seen.setdefault("seeds", seeds))
+    g.find_centrelines()
+    qtbot.waitUntil(lambda: not w.busy, timeout=5000)
+    sources, targets = seen["seeds"]
+    assert len(sources) == 2 and len(targets) == 1
+    assert "2 inlets" in g.seed_label.text()

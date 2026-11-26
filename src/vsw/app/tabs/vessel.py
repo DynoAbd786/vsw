@@ -63,13 +63,14 @@ class EndsGroup(Group):
         hint = QLabel("Label each open end: an inlet is where blood comes in (several are allowed), an outlet where "
                       "it leaves. For CFD each end becomes a boundary patch.")
         hint.setWordWrap(True)
-        self.layout_.addWidget(hint)
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(["end", "radius (mm)", "role"])
         self.table.verticalHeader().setVisible(False)
         self.table.setSelectionMode(QAbstractItemView.NoSelection)
         self.table.setMaximumHeight(180)
-        self.layout_.addWidget(self.table)
+        # outside the body that is disabled while Find centrelines is blocked: relabelling is how to unblock it
+        self.layout().insertWidget(1, hint)
+        self.layout().insertWidget(2, self.table)
         row = QHBoxLayout()
         self.pick_inlet = QPushButton("Pick inlet")
         self.pick_outlet = QPushButton("Pick outlet")
@@ -84,7 +85,11 @@ class EndsGroup(Group):
         self.go.clicked.connect(self.find_centrelines)
         self.layout_.addWidget(self.go)
         self._shown_ends = None
-        self.inlet_seed, self.outlet_seeds = None, []
+        self.inlet_seeds, self.outlet_seeds = [], []
+
+    def refresh(self) -> None:
+        super().refresh()
+        self.table.setEnabled(self.session.surface is not None and not self.window_.busy)
 
     def row_count(self) -> int:
         return self.table.rowCount()
@@ -124,7 +129,7 @@ class EndsGroup(Group):
                 box.addItems(self.ROLES)
                 box.currentTextChanged.connect(lambda text, k=i: self._role_changed(k, text))
                 self.table.setCellWidget(i, 2, box)
-            self.inlet_seed, self.outlet_seeds = None, []
+            self.inlet_seeds, self.outlet_seeds = [], []
         for i, role in enumerate(s.end_roles):
             box = self.role_box(i)
             if box is not None and box.currentText().lower() != role:
@@ -134,15 +139,14 @@ class EndsGroup(Group):
         closed = s.surface is not None and not s.ends
         self.pick_inlet.setVisible(closed)
         self.pick_outlet.setVisible(closed)
-        self.seed_label.setText(f"inlet {'set' if self.inlet_seed is not None else 'not set'}, "
-                                f"{len(self.outlet_seeds)} outlets" if closed else "")
+        self.seed_label.setText(f"{len(self.inlet_seeds)} inlets, {len(self.outlet_seeds)} outlets" if closed else "")
 
     def _pick(self, inlet: bool):
         def got(point):
             if self.window_.busy:
                 return
             if inlet:
-                self.inlet_seed = np.asarray(point)
+                self.inlet_seeds.append(np.asarray(point))
             else:
                 self.outlet_seeds.append(np.asarray(point))
             self.window_.cancel_pick()
@@ -153,7 +157,7 @@ class EndsGroup(Group):
         s = self.session
         seeds = None
         if not s.ends:
-            seeds = (self.inlet_seed, self.outlet_seeds) if self.inlet_seed is not None else None
+            seeds = (list(self.inlet_seeds), list(self.outlet_seeds)) if self.inlet_seeds else None
         def done(_):
             from vsw.app.tabs.stent import show_plan_messages
             self.viewer.show_aneurysm(None)
@@ -207,6 +211,8 @@ class AneurysmGroup(Group):
         if stent is not None:
             stent.reset_plan_controls()
         self.session.set_aneurysm(np.asarray(point, float))
+        if stent is not None:
+            stent.show_device(self.session.placement.device)   # the controls hold the suggestion
         self.viewer.show_aneurysm(self.session.aneurysm_point)
         self.viewer.show_plan(self.session.placement)
         from vsw.app.tabs.stent import show_plan_messages
@@ -222,6 +228,8 @@ class AneurysmGroup(Group):
         if stent is not None:
             stent.reset_plan_controls()
         self.session.suggest_stent()
+        if stent is not None:
+            stent.show_device(self.session.placement.device)
         self.viewer.show_plan(self.session.placement)
         from vsw.app.tabs.stent import show_plan_messages
         show_plan_messages(self.window_, self.session.placement)

@@ -3,6 +3,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QFileDialog, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QPushButton, QTableWidget,
                                QTableWidgetItem)
 
@@ -33,16 +34,27 @@ class ChecksGroup(Group):
             kind = "tool fault" if c.kind == "tool" else "finding"
             result = ("n/a" if c.passed is None else "ok" if c.passed else
                       "FAIL" if c.kind == "tool" else "over limit")
+            colour = (QColor("#d64545") if c.passed is False and c.kind == "tool" else
+                      QColor("#c98a00") if c.passed is False else None)
             for j, text in enumerate((c.name, kind, result, f"{c.value:.4g}", f"{c.limit:.4g}")):
                 item = QTableWidgetItem(text)
                 item.setToolTip(c.detail)
+                if colour is not None:
+                    item.setForeground(colour)
                 self.table.setItem(i, j, item)
         if dep is None:
             self.summary.setText("")
         else:
             cov = "n/a" if dep.coverage is None else f"{dep.coverage:.1%}"
-            self.summary.setText(f"Metal coverage over the aneurysm opening: {cov}. "
-                                 f"Time: {sum(dep.timings.values()):.1f} s.")
+            parts = [f"Metal coverage over the aneurysm opening: {cov}."]
+            if dep.openings_covered:
+                parts.append("Openings covered: " + ", ".join(
+                    f"{o['label']} {o['coverage']:.1%}" if o["coverage"] is not None else o["label"]
+                    for o in dep.openings_covered) + ".")
+            if dep.placement.warnings:
+                parts.append("Plan warnings: " + "; ".join(w.message for w in dep.placement.warnings) + ".")
+            parts.append(f"Time: {sum(dep.timings.values()):.1f} s.")
+            self.summary.setText(" ".join(parts))
 
 
 class ExportGroup(Group):

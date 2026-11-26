@@ -28,10 +28,11 @@ def test_device_line_shows_the_stent_parameters(qtbot, prepared_hybrid):
 def test_blocked_plan_goes_to_banner_and_reason(qtbot, prepared_hybrid):
     w, _ = prepared_hybrid
     _pick(w)
+    suggested = w.session.placement.s_end
     w.stent_tab.placement.set_far_end(2.0)                # the braid would run past the vessel start
     assert "vessel start" in w.banner.text() and "vessel start" in w.stent_tab.deploy.reason_label.text()
     assert not w.actions[Action.DEPLOY].isEnabled()
-    w.stent_tab.placement.set_far_end(26.0)
+    w.stent_tab.placement.set_far_end(suggested)          # back where the suggestion put it (device kept)
     assert w.banner.text() == "" and w.actions[Action.DEPLOY].isEnabled()
 
 
@@ -219,3 +220,29 @@ def test_from_inlet_to_outlet_menus_choose_the_path(qtbot, hybrid, tmp_path):
     v, p = w.session.vessel, w.session.placement
     assert (v.path_inlet[p.path_index], v.path_outlet[p.path_index]) == (g.inlet_box.itemData(1),
                                                                         g.outlet_box.itemData(0))
+
+
+
+def test_new_centrelines_reset_the_plan_controls(qtbot, prepared_hybrid):
+    # review I2: the tab's far end and device survived new centrelines and were applied to the new paths
+    w, _ = prepared_hybrid
+    st = w.stent_tab
+    st.placement.set_far_end(30.0)
+    st.device.set_device(4.5, 14)
+    w.vessel_tab.ends.find_centrelines()
+    qtbot.waitUntil(lambda: not w.busy and w.session.vessel is not None, timeout=60000)
+    assert st.far_end is None and st.device_choice == (None, None)
+    assert st.device.diameter_box.currentIndex() == 0 and st.device.length_box.currentIndex() == 0
+
+
+def test_suggestion_fills_the_device_controls(qtbot, prepared_hybrid):
+    # review I3: after Suggest the combos said Auto, so the first nudge re-sized the device
+    w, _ = prepared_hybrid
+    _pick(w)
+    p = w.session.placement
+    st = w.stent_tab
+    assert st.device_choice == (p.device.diameter, p.device.length)
+    assert st.device.diameter_box.currentData() == p.device.diameter
+    st.placement.set_far_end(p.s_end + 0.5)
+    assert (w.session.placement.device.diameter, w.session.placement.device.length) == (p.device.diameter,
+                                                                                        p.device.length)

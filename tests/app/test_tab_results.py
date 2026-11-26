@@ -61,3 +61,17 @@ def test_findings_table_kinds_and_na(qtbot, prepared_hybrid):
     rows = {t.item(i, 0).text(): (t.item(i, 1).text(), t.item(i, 2).text()) for i in range(t.rowCount())}
     assert rows["no_penetration"][0] == "tool fault" and rows["apposition"][0] == "finding"
     assert rows["aneurysm_opening"][1] == "n/a"
+
+
+
+@pytest.mark.vmtk
+def test_results_list_openings_and_warnings(qtbot, prepared_hybrid):
+    # review I6: coverage per opening and the plan warnings only reached metrics.json
+    w, fv = prepared_hybrid
+    _deploy(qtbot, w, fv)
+    text = w.results_tab.checks.summary.text()
+    assert "Openings covered:" in text and "aneurysm" in text and "%" in text
+    w.stent_tab.device.set_device(2.5, 10)                 # too small for the r=2 vessel: a diameter warning
+    w.stent_tab.deploy.deploy()
+    qtbot.waitUntil(lambda: not w.busy and w.session.deployment is not None, timeout=90000)
+    assert "Plan warnings:" in w.results_tab.checks.summary.text()

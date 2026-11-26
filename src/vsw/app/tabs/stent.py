@@ -182,11 +182,15 @@ class PlacementGroup(Group):
         self._syncing = True
         try:
             v = s.vessel
+            if self._paths_of is not v:          # new centrelines or a new vessel: the old far end means nothing
+                self.tab.reset_plan_controls()
             if v is not None and self._paths_of is not v:
                 self._paths_of = v
                 self.inlet_box.clear()
                 for i in dict.fromkeys(v.path_inlet):
                     self.inlet_box.addItem(f"end {i}", i)
+            if v is None:
+                self._paths_of = None
             p = s.placement
             if p is not None and v is not None:
                 i, o = v.path_inlet[p.path_index], v.path_outlet[p.path_index]
@@ -334,7 +338,13 @@ class StentTab(Tab):
         w.refresh()
 
     def reset_plan_controls(self) -> None:
-        """A new aneurysm point: back to automatic position and size."""
+        """A new aneurysm point, new centrelines or a new vessel: back to automatic position and size."""
         self.far_end, self.device_choice = None, (None, None)
         self.device.diameter_box.setCurrentIndex(0)
         self.device.length_box.setCurrentIndex(0)
+
+    def show_device(self, device) -> None:
+        """Hold `device` in the controls (after a suggestion), so nudging the stent keeps its size."""
+        self.device_choice = (device.diameter, device.length)
+        self.device.diameter_box.setCurrentIndex(max(self.device.diameter_box.findData(device.diameter), 0))
+        self.device.length_box.setCurrentIndex(max(self.device.length_box.findData(device.length), 0))

@@ -250,3 +250,15 @@ def test_auto_length_does_not_overshoot_when_the_far_end_is_short_of_the_opening
     p = place(v, 0, far_end_s=52.5, neck_span=(40.0, 50.5))
     assert p.blocked is None and p.device.length < 35 and p.s_start <= 37.0
     assert "length" in {w.code for w in p.warnings}
+
+
+
+def test_a_chosen_device_narrower_than_the_vessel_warns(monkeypatch):
+    # review I5: only Auto warned about diameter
+    from vsw.device import BraidedDevice
+    from vsw.placement import place
+    v, _ = _profile_vessel(monkeypatch, lambda s: np.full_like(s, 2.75))      # a 5.5 mm vessel
+    p = place(v, 0, far_end_s=60.0, device=BraidedDevice(3.0, 10.0))
+    assert "diameter" in {w.code for w in p.warnings}
+    q = place(v, 0, far_end_s=60.0, device=BraidedDevice(5.0, 10.0))
+    assert "diameter" in {w.code for w in q.warnings}                       # still wider than the largest device

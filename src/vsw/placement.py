@@ -375,17 +375,24 @@ def place(vessel: Vessel, path_index: int, far_end_s: float, device: BraidedDevi
                 break
             diameter = new
         dev = shortest(diameter)
-        if not fits:
-            warnings.append(PlanWarning("diameter", f"the vessel is {d_vessel:.2f} mm wide under the stent, wider "
-                                                    f"than the largest device ({RATED_DIAMETERS[-1]} mm)"))
-        elif d_vessel < MIN_VESSEL:
-            warnings.append(PlanWarning("diameter", f"the vessel is {d_vessel:.2f} mm wide, below the "
-                                                    f"{MIN_VESSEL} mm devices are labelled for"))
     s_start = near_end(path, far, dev)
     if not np.isfinite(s_start):
         return Placement(path_index, path, 0.0, far, neck, dev, aneurysm_point, tuple(warnings),
                          "the braid would run past the vessel start: move the far end downstream or use a "
                          "shorter device")
+    under = (path.s >= max(s_start, 0.0)) & (path.s <= far)       # for any device, chosen or Auto
+    if neck is not None:
+        under &= (path.s < neck[0]) | (path.s > neck[1])
+    d_vessel = 2 * float(path.radius[under].max()) if under.any() else 2 * path.radius_at(far)
+    if d_vessel > RATED_DIAMETERS[-1] + 1e-9:
+        warnings.append(PlanWarning("diameter", f"the vessel is {d_vessel:.2f} mm wide under the stent, wider "
+                                                f"than the largest device ({RATED_DIAMETERS[-1]} mm)"))
+    elif d_vessel > dev.diameter + 1e-9:
+        warnings.append(PlanWarning("diameter", f"the vessel is {d_vessel:.2f} mm wide under the stent, wider than "
+                                                f"the {dev.diameter} mm device: rings there will not touch the wall"))
+    elif d_vessel < MIN_VESSEL:
+        warnings.append(PlanWarning("diameter", f"the vessel is {d_vessel:.2f} mm wide, below the "
+                                                f"{MIN_VESSEL} mm devices are labelled for"))
     d_ends = _end_diameters(path, s_start, far)
     if min(d_ends) < (1 - MAX_COMPRESSION) * dev.diameter:
         warnings.append(PlanWarning("taper", f"the vessel narrows to {min(d_ends):.2f} mm at a stent end, more than "
@@ -462,3 +469,14 @@ def default_path(vessel: Vessel) -> int:
     first = vessel.path_inlet[0] if vessel.path_inlet else 0
     cands = [k for k, i in enumerate(vessel.path_inlet) if i == first] or list(range(len(vessel.paths)))
     return max(cands, key=lambda k: float(np.mean(vessel.paths[k].radius[vessel.paths[k].s >= vessel.paths[k].length - 5])))
+
+
+def neck_on_path(vessel: Vessel, path_index: int, aneurysm_point: np.ndarray | None) -> tuple[float, float] | None:
+    """The aneurysm opening along a given path, or None (no point, or no opening found): never refuses."""
+    if aneurysm_point is None:
+        return None
+    try:
+        return estimate_neck_span(vessel, vessel.paths[path_index], np.asarray(aneurysm_point, float), None,
+                                  _locator(vessel))
+    except PlacementError:
+        return None
