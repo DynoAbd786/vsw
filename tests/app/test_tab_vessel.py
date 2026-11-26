@@ -163,3 +163,16 @@ def test_closed_surface_takes_several_inlet_seeds(qtbot, hybrid, tmp_path, monke
     sources, targets = seen["seeds"]
     assert len(sources) == 2 and len(targets) == 1
     assert "2 inlets" in g.seed_label.text()
+
+
+@pytest.mark.vmtk
+def test_setting_the_point_disarms_a_pending_pick(qtbot, prepared_hybrid):
+    # Console from a real session: Suggest point set the point while "Click the aneurysm" was still armed,
+    # so the next click in the view (meant to rotate) moved the aneurysm point
+    w, fv = prepared_hybrid
+    a = w.vessel_tab.aneurysm
+    a.start_pick()
+    assert fv.pick_callback is not None
+    a.suggest()
+    assert fv.pick_callback is None and fv.calls[-1] != ("show_overlay", ("Click the aneurysm wall · Esc to cancel",))
+    assert ("show_overlay", (None,)) in fv.calls

@@ -207,6 +207,9 @@ class AneurysmGroup(Group):
     def pick(self, point: np.ndarray) -> None:
         if self.window_.busy:          # a click that arrives while a job runs must not change its inputs
             return
+        # however the point was set (a click, Suggest point), no pick may stay armed: the next click in the
+        # view, meant to rotate, would otherwise move the aneurysm point
+        self.window_.cancel_pick()
         stent = getattr(self.window_, "stent_tab", None)
         if stent is not None:
             stent.reset_plan_controls()
