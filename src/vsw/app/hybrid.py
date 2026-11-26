@@ -80,6 +80,10 @@ class HybridWindow(QMainWindow):
         view_menu = self.menuBar().addMenu("View")
         for dock in (self.controls_dock, self.properties_dock, self.console_dock):
             view_menu.addAction(dock.toggleViewAction())
+        view_menu.addSeparator()
+        self.dark_action = QAction("Dark mode", self, checkable=True)
+        self.dark_action.toggled.connect(self.set_dark)
+        view_menu.addAction(self.dark_action)
         help_menu = self.menuBar().addMenu("Help")
         help_menu.addAction("Keyboard shortcuts").triggered.connect(self._log_shortcuts)
 
@@ -116,6 +120,10 @@ class HybridWindow(QMainWindow):
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.cancel_pick)
         self.viewer.show_overlay(EMPTY_HINT)
 
+        dark = str(self.settings.value("dark", "true")).lower() in ("true", "1")
+        self.dark_action.setChecked(dark)
+        self.set_dark(dark)
+
         self.resize(1500, 900)
         if self.settings.value("geometry") is not None:
             self.restoreGeometry(self.settings.value("geometry"))
@@ -139,6 +147,14 @@ class HybridWindow(QMainWindow):
             self.tab_for[title].deleteLater()
         self.tabs.insertTab(index, widget, title)
         self.tab_for[title] = widget
+
+    def set_dark(self, dark: bool) -> None:
+        from vsw.app.theme import apply_theme
+        apply_theme(dark)
+        self.viewer.set_dark(dark)
+        self.banner.set_dark(dark)
+        self.console_dock.set_dark(dark)
+        self.settings.setValue("dark", "true" if dark else "false")
 
     def set_properties(self, widget: QWidget) -> None:
         self.properties_dock.setWidget(widget)
@@ -216,12 +232,14 @@ class HybridWindow(QMainWindow):
         if self.busy:
             return False
         self.viewer.disable_pick()   # a pick armed earlier must not change the session mid-job
+        self.viewer.pause(True)      # VTK is not thread-safe: no drawing while the worker uses it
         self.busy, self.last_error = True, None
         self.banner.clear()
         self.refresh()
 
         def done(result):
             self.busy = False
+            self.viewer.pause(False)
             try:
                 on_done(result)
             except Exception as e:   # a display error must not go unseen
@@ -233,6 +251,7 @@ class HybridWindow(QMainWindow):
 
         def failed(error):
             self.busy = False
+            self.viewer.pause(False)
             self.report_error(error)
             if self.closing:
                 self.close()

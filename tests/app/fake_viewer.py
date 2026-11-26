@@ -52,4 +52,6 @@ class FakeViewer:
         self._rec("disable_pick")
 
     def show_overlay(self, text): self._rec("show_overlay", text)
+    def set_dark(self, dark): self._rec("set_dark", dark)
+    def pause(self, paused): self._rec("pause", paused)
     def close(self): self._rec("close")

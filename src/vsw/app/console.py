@@ -13,13 +13,17 @@ class ConsoleDock(QDockWidget):
         self.tree.setHeaderHidden(True)
         self.tree.setRootIsDecorated(True)
         self.setWidget(self.tree)
+        self.dark = False
+
+    def set_dark(self, dark: bool) -> None:
+        self.dark = dark
 
     def log(self, message: str, level: str = "info", details: str | None = None) -> None:
         item = QTreeWidgetItem([f"{datetime.now():%H:%M:%S}  {message}"])
         if level == "error":
-            item.setForeground(0, QBrush(QColor("#b00020")))
+            item.setForeground(0, QBrush(QColor("#ff6b6b" if self.dark else "#b00020")))
         elif level == "warning":
-            item.setForeground(0, QBrush(QColor("#8a6100")))
+            item.setForeground(0, QBrush(QColor("#ffd166" if self.dark else "#8a6100")))
         if details:
             for line in details.rstrip().splitlines():
                 item.addChild(QTreeWidgetItem([line]))

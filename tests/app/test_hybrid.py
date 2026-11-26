@@ -85,3 +85,13 @@ def test_close_during_a_job_finishes_it_then_closes(qtbot, tmp_path):
     assert time.time() - t < 0.5 and w.isVisible()
     qtbot.waitUntil(lambda: not w.isVisible(), timeout=5000)
     assert done == [1] and QThreadPool.globalInstance().activeThreadCount() == 0
+
+
+def test_3d_view_paused_while_a_job_runs(qtbot, tmp_path):
+    # VTK is not thread-safe: drawing on the GUI thread while the worker builds meshes deadlocked (0065)
+    w = make(qtbot, tmp_path)
+    w.start_job(lambda: time.sleep(0.3) or 1, lambda r: None)
+    assert w.viewer.calls[-1] == ("pause", (True,)) or ("pause", (True,)) in w.viewer.calls
+    qtbot.waitUntil(lambda: not w.busy, timeout=5000)
+    pauses = [c for c in w.viewer.calls if c[0] == "pause"]
+    assert pauses[-1] == ("pause", (False,))

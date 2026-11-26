@@ -4,6 +4,9 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QToolButton
 STYLES = {"error": "background:#fde7e9; color:#8a1020; border:1px solid #e8a0a8;",
           "warning": "background:#fff4d6; color:#6b4e00; border:1px solid #e9cf7f;",
           "info": "background:#e7f1fd; color:#0b3d73; border:1px solid #a9c8ee;"}
+DARK_STYLES = {"error": "background:#3a1d21; color:#ffb4bc; border:1px solid #7a2e38;",
+               "warning": "background:#3a3018; color:#ffd98a; border:1px solid #7a6326;",
+               "info": "background:#1b2b40; color:#a9cdfb; border:1px solid #2f4f7a;"}
 
 
 class Banner(QFrame):
@@ -19,11 +22,23 @@ class Banner(QFrame):
         close.clicked.connect(self.clear)
         row.addWidget(self.label, 1)
         row.addWidget(close)
+        self.dark = False
+        self._level = "info"
         self.hide()
+
+    def set_dark(self, dark: bool) -> None:
+        self.dark = dark
+        if self.isVisible():
+            self._style()
+
+    def _style(self):
+        styles = DARK_STYLES if self.dark else STYLES
+        self.setStyleSheet("QFrame{" + styles.get(self._level, styles["info"]) + " border-radius:4px;}")
 
     def show_message(self, text: str, level: str = "info") -> None:
         self.label.setText(text)
-        self.setStyleSheet("QFrame{" + STYLES.get(level, STYLES["info"]) + " border-radius:4px;}")
+        self._level = level
+        self._style()
         self.show()
 
     def clear(self) -> None:

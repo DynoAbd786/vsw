@@ -74,12 +74,18 @@ conda run -n vsw vsw doctor
 conda run -n vsw vsw-app
 ```
 
-A Qt6 window (native on Wayland) that walks one vessel through the workflow: **1. Load** a surface →
-**2. Ends & centrelines** (pick the inlet; seeds for closed surfaces) → **3. Aneurysm** (click it, or
-*Suggest*) → **4. Plan** (path, position slider, diameter/length or *Auto*; out-of-range plans explain
-why) → **5. Deploy** (GPU expansion with a replay) → **6. Inspect** (every check, metal coverage, layer
-toggles, stent coloured by its gap to the wall) → **7. Export** (same files as `vsw deploy`). Every step
-has a `vsw deploy` option behind it; the app contains no algorithm code.
+A Qt6 window (native on Wayland, dark by default; View → Dark mode) laid out like the original FVD sim
+app: a **Controls** dock with tabs **Vessel · Stent · Display · Results · Simulation**, a **Properties**
+dock and a **Console** dock around the 3D view. Docks can be moved, floated or closed (View menu brings
+them back); the layout and folders are remembered.
+
+- The toolbar always shows **the next thing to do** ("Next: click the aneurysm") and highlights it.
+- Controls that cannot be used yet stay visible, greyed out, with the reason ("Load a vessel first").
+- No pop-ups: problems appear in a banner and in the Console, in the library's own words.
+- Changing an earlier step clears later results and the Console says what was cleared.
+- Drag a mesh file onto the view to open it. Shortcuts: Ctrl+O open · Ctrl+D deploy · Ctrl+E export ·
+  Esc cancel picking · F frame the stent.
+- Every step has a `vsw deploy` option behind it; the app contains no algorithm code.
 
 ![vsw-app on Aneurisk 0065](docs/results/app-screenshot.png)
 

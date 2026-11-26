@@ -13,6 +13,7 @@ class Viewer:
     def __init__(self, parent=None):
         from pyvistaqt import QtInteractor
         self._qi = QtInteractor(parent)
+        self._dark = False
         self._qi.set_background("white")
         self._actors: dict[str, object] = {}
         self._visible: dict[str, bool] = {}
@@ -146,11 +147,27 @@ class Viewer:
         self._apply_visibility(name)
         self._qi.render()
 
+    def pause(self, paused: bool) -> None:
+        """Stop all drawing while a worker thread uses VTK (VTK is not thread-safe: drawing during a deploy
+        deadlocked the app). Resuming redraws once."""
+        self._qi.suppress_rendering = bool(paused)
+        self._qi.setUpdatesEnabled(not paused)   # Qt paint events would call VTK's Render directly
+        self._qi.setEnabled(not paused)          # no mouse interaction (which also renders)
+        if not paused:
+            self._qi.render()
+
+    def set_dark(self, dark: bool) -> None:
+        self._dark = bool(dark)
+        self._qi.set_background("#1b1d21" if dark else "white")
+        if "overlay" in self._actors:
+            self._actors["overlay"].prop.color = "#d8dbe0" if dark else "#333333"
+        self._qi.render()
+
     def show_overlay(self, text: str | None) -> None:
         self._drop("overlay")
         if text:
-            self._put("overlay", self._qi.add_text(text, position="upper_edge", font_size=12, color="#333333",
-                                                   name="overlay"))
+            self._put("overlay", self._qi.add_text(text, position="upper_edge", font_size=12, name="overlay",
+                                                   color="#d8dbe0" if self._dark else "#333333"))
         self._qi.render()
 
     def enable_surface_pick(self, callback) -> None:
