@@ -132,3 +132,28 @@ def test_tab_left_alone_while_browsing_display(qtbot, tmp_path):
     w.tabs.setCurrentWidget(w.display_tab)
     _load(qtbot, w, tmp_path)
     assert _tab(w) == "Display"
+
+
+def test_a_running_job_says_what_it_is_doing(qtbot, tmp_path):
+    # the 3D view pauses during a job (VTK is not thread-safe), which looked like a freeze
+    w = make(qtbot, tmp_path, show=True)
+    finished = []
+    w.start_job(lambda: time.sleep(1.3), lambda r: finished.append(1), label="Deploying the stent")
+    assert w.banner.level == "info" and w.banner.text().startswith("Deploying the stent…")
+    assert "3D view is paused" in w.banner.text()
+    qtbot.waitUntil(w.progress.isVisible, timeout=1000)                    # shown on the next layout pass
+    assert w.progress.maximum() == 0                                        # moving, no fixed end
+    qtbot.waitUntil(lambda: " 1 s" in w.banner.text(), timeout=3000)       # the seconds count up
+    qtbot.waitUntil(lambda: finished == [1], timeout=5000)
+    qtbot.waitUntil(lambda: not w.progress.isVisible(), timeout=1000)
+    assert w.banner.level != "info"
+
+
+def test_jobs_are_named(qtbot, tmp_path):
+    w = make(qtbot, tmp_path, show=True)
+    names = []
+    real = w.start_job
+    w.start_job = lambda fn, done, label="Working": names.append(label) or real(fn, done, label=label)
+    w.vessel_tab.load.open_path(tmp_path / "missing.vtp")
+    qtbot.waitUntil(lambda: not w.busy, timeout=5000)
+    assert names == ["Loading the vessel"]

@@ -51,7 +51,7 @@ class LoadGroup(Group):
             self.viewer.show_ends(s.ends, None)
             self.info.setText(f"{path.name}: {s.surface.n_points} points, {len(s.ends)} open ends")
 
-        self.window_.start_job(lambda: self.session.load(path, scale), done)
+        self.window_.start_job(lambda: self.session.load(path, scale), done, label="Loading the vessel")
 
 
 class EndsGroup(Group):
@@ -166,7 +166,7 @@ class EndsGroup(Group):
             self.viewer.show_ends(s.ends, s.inlet)
             show_plan_messages(self.window_, s.placement)
 
-        self.window_.start_job(lambda: s.prepare(seeds=seeds), done)
+        self.window_.start_job(lambda: s.prepare(seeds=seeds), done, label="Finding the centrelines")
 
 
 class AneurysmGroup(Group):

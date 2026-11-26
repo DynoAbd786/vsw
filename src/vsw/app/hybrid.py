@@ -3,11 +3,12 @@
 import traceback
 from typing import Callable
 
-from PySide6.QtCore import QEvent, QObject, QSettings, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt, QTimer, Signal
 from pathlib import Path
 
 from PySide6.QtGui import QAction, QFont, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QDockWidget, QLabel, QMainWindow, QTabWidget, QToolBar, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QDockWidget, QLabel, QMainWindow, QProgressBar, QTabWidget, QToolBar,
+                               QVBoxLayout, QWidget)
 
 from vsw.app import worker
 from vsw.app.banner import Banner
@@ -60,6 +61,15 @@ class HybridWindow(QMainWindow):
         bar.addWidget(self.next_label)
         bar.addSeparator()
         bar.addWidget(self.busy_label)
+        self.progress = QProgressBar()       # moving while a job runs: it has no fixed end
+        self.progress.setRange(0, 0)
+        self.progress.setMaximumWidth(140)
+        self.progress.setTextVisible(False)
+        self._progress_action = bar.addWidget(self.progress)   # a toolbar shows/hides its widgets via the action
+        self._progress_action.setVisible(False)
+        self._job_timer = QTimer(self)
+        self._job_timer.timeout.connect(self._job_tick)
+        self._job_label, self._job_seconds = "", 0
 
         self.banner = Banner()
         self.tabs = QTabWidget()
@@ -256,18 +266,41 @@ class HybridWindow(QMainWindow):
         self.console_dock.log(self.last_error, "error", details)
         self.refresh()
 
-    def start_job(self, fn: Callable, on_done: Callable) -> bool:
-        """Run `fn` on a worker thread; False (and nothing started) while another job runs."""
+    def _job_notice(self) -> str:
+        return f"{self._job_label}… {self._job_seconds} s · the 3D view is paused while this runs"
+
+    def _job_tick(self) -> None:
+        self._job_seconds += 1
+        if self.banner.level == "info":
+            self.banner.show_message(self._job_notice(), "info")
+
+    def _end_job(self) -> None:
+        self._job_timer.stop()
+        self._progress_action.setVisible(False)
+        if QApplication.overrideCursor() is not None:
+            QApplication.restoreOverrideCursor()
+        if self.banner.level == "info":
+            self.banner.clear()
+
+    def start_job(self, fn: Callable, on_done: Callable, label: str = "Working") -> bool:
+        """Run `fn` on a worker thread; False (and nothing started) while another job runs. While it runs the
+        banner says what is running and for how long, the toolbar shows a moving bar and the cursor is busy:
+        the 3D view is paused (VTK is not thread-safe), which otherwise looked like a frozen window."""
         if self.busy:
             return False
         self.viewer.disable_pick()   # a pick armed earlier must not change the session mid-job
         self.viewer.pause(True)      # VTK is not thread-safe: no drawing while the worker uses it
         self.busy, self.last_error = True, None
-        self.banner.clear()
+        self._job_label, self._job_seconds = label, 0
+        self.banner.show_message(self._job_notice(), "info")
+        self._progress_action.setVisible(True)
+        QApplication.setOverrideCursor(Qt.BusyCursor)
+        self._job_timer.start(1000)
         self.refresh()
 
         def done(result):
             self.busy = False
+            self._end_job()
             self.viewer.pause(False)
             try:
                 on_done(result)
@@ -280,6 +313,7 @@ class HybridWindow(QMainWindow):
 
         def failed(error):
             self.busy = False
+            self._end_job()
             self.viewer.pause(False)
             self.report_error(error)
             if self.closing:

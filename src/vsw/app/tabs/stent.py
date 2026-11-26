@@ -273,7 +273,7 @@ class DeployGroup(Group):
             self._to_results = True
             self.player.load(dep, wires, is_current=lambda d: session.deployment is d)
 
-        self.window_.start_job(job, done)
+        self.window_.start_job(job, done, label="Deploying the stent")
 
     def _timeline_moved(self, value: int) -> None:
         if not self._syncing:

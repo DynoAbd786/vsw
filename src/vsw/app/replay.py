@@ -7,7 +7,7 @@ deployed stent mesh."""
 import numpy as np
 from PySide6.QtCore import QObject, QTimer, Signal
 
-BASE_MS = 40                 # frame interval at 1x
+BASE_MS = 80                 # frame interval at 1x (the original 0.5x pace, which reads better)
 SPEEDS = (0.5, 1.0, 2.0, 4.0)
 CATHETER_OUTER_R = 0.475     # mm: 0.95 mm outer diameter (0.027" inner), the usual catheter for a Pipeline
 

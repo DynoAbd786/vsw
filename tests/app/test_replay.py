@@ -111,3 +111,11 @@ def test_a_stale_deployment_is_never_drawn(player):
     n = len(fv.calls)
     p.seek(p.n - 1)
     assert fv.calls[n:] == [] and p.dep is None and p.n == 0
+
+
+def test_one_x_is_the_old_half_speed(player):
+    # 1x plays at the pace the old 0.5x did (one frame every 80 ms); the other speeds scale with it
+    p, _, _ = player
+    assert p.speed == 1.0 and p.interval_ms() == 80
+    p.set_speed(4.0)
+    assert p.interval_ms() == 20

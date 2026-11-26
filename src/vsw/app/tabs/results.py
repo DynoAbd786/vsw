@@ -96,7 +96,7 @@ class ExportGroup(Group):
             self.window_.settings.setValue("last_export", str(Path(folder)))
             self.result.setText(f"Saved to {run}")
 
-        self.window_.start_job(lambda: self.session.export(Path(folder)), done)
+        self.window_.start_job(lambda: self.session.export(Path(folder)), done, label="Exporting")
 
     def update_view(self) -> None:
         self.open_button.setEnabled(self.session.last_run is not None)
