@@ -26,10 +26,11 @@ def test_batch_counts_everything(tmp_path):
     models, csv = _models(tmp_path)
     r = run_batch(models, csv, tmp_path / "runs")
     assert r.total == 3
-    assert r.counts == {"passed": 1, "failed": 0, "out_of_device_range": 1, "error": 1}
-    assert r.pass_rate == pytest.approx(1 / 3)
+    assert r.counts == {"within_limits": 1, "with_findings": 1, "failed": 0, "could_not_deploy": 1, "error": 0}
     md = (tmp_path / "runs" / "report.md").read_text()
-    assert "passed 1 / total 3" in md
+    assert "within limits 1 / total 3" in md
+    for c in ("within_limits", "with_findings", "failed", "could_not_deploy", "error"):
+        assert f"| {c} |" in md
     assert md.index("c_nopoint") < md.index("a_side")          # failures listed first
     rep = json.loads((tmp_path / "runs" / "report.json").read_text())
     assert rep["total"] == 3 and len(rep["rows"]) == 3

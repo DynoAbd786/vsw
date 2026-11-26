@@ -1,4 +1,5 @@
 """One vessel end to end: load, prepare, place, expand, braid, export, check. Never raises."""
+import dataclasses
 import functools
 import json
 import subprocess
@@ -12,13 +13,13 @@ import numpy as np
 
 from vsw import __version__
 from vsw.braid import BraidError, lay_braid
-from vsw.checks import (check_aneurysm_opening, check_apposition, check_kinks, check_converged, check_no_penetration, check_outputs, check_spacing,
+from vsw.checks import (check_aneurysm_opening, check_end_squeeze, opening_coverage, check_apposition, check_kinks, check_converged, check_no_penetration, check_outputs, check_spacing,
                         check_wire_lengths, metal_coverage)
 from vsw.deploy import ANEURYSM_OPENING, BRANCH_OPENING, bridge_openings, classify_openings, expand, make_envelope
 from vsw.device import BraidedDevice
 from vsw.export import FluidError, fluid_solid, stent_mesh, write_combined
 from vsw.field import WallField
-from vsw.placement import OutOfDeviceRange, plan_placement
+from vsw.placement import _centred, default_path, place, suggest
 from vsw.vessel import load_surface, prepare_vessel
 
 
@@ -60,7 +61,7 @@ def finish_braid(braid, field: WallField, device: BraidedDevice):
 class RunResult:
     case_id: str
     run_dir: Path | None
-    category: str   # passed | failed | out_of_device_range | error
+    category: str   # within_limits | with_findings | failed | could_not_deploy | error
     passed: bool
     metrics: dict
 
@@ -101,6 +102,10 @@ def _json(obj):
     raise TypeError(type(obj))
 
 
+class CannotDeploy(ValueError):
+    """The stent physically cannot be deployed here (it runs past an end of the path or the vessel)."""
+
+
 @dataclass
 class Deployment:
     """Everything one deployment produces, before anything is written to disk."""
@@ -116,10 +121,21 @@ class Deployment:
     coverage: float | None
     field: WallField
     timings: dict
+    openings_covered: list = dataclasses.field(default_factory=list)
+
+    @property
+    def status(self) -> str:
+        """failed: a tool check failed (vsw did something wrong); with_findings: an anatomy finding is over its
+        usual limit or the plan has warnings; within_limits otherwise."""
+        if any(c.kind == "tool" and c.passed is False for c in self.checks):
+            return "failed"
+        if any(c.passed is False for c in self.checks) or self.placement.warnings:
+            return "with_findings"
+        return "within_limits"
 
     @property
     def passed(self) -> bool:
-        return all(c.passed for c in self.checks)
+        return self.status == "within_limits"
 
     def metrics(self) -> dict:
         p, res, labels = self.placement, self.expansion, self.labels
@@ -127,7 +143,9 @@ class Deployment:
                "openings": {"aneurysm_cells": int((labels == ANEURYSM_OPENING).sum()),
                             "branch_cells": int((labels == BRANCH_OPENING).sum())},
                "expansion": {"steps": res.steps, "converged": res.converged, "seconds": round(res.seconds, 3)},
-               "checks": [asdict(c) for c in self.checks], "coverage": self.coverage}
+               "checks": [asdict(c) for c in self.checks], "coverage": self.coverage,
+               "warnings": [asdict(w) for w in p.warnings], "openings_covered": self.openings_covered,
+               "status": self.status}
         if self.fluid is not None:
             out["fluid"] = {"dropped_pockets": int(self.fluid.field_data["dropped_pockets"][0]),
                             "dropped_pocket_volume": float(self.fluid.field_data["dropped_pocket_volume"][0])}
@@ -136,7 +154,8 @@ class Deployment:
 
 def placement_metrics(placement) -> dict:
     return {"path_index": placement.path_index, "s_start": placement.s_start, "s_end": placement.s_end,
-            "neck_span": placement.neck_span, "aneurysm_point": placement.aneurysm_point}
+            "neck_span": placement.neck_span, "aneurysm_point": placement.aneurysm_point,
+            "warnings": [asdict(w) for w in placement.warnings], "blocked": placement.blocked}
 
 
 def deploy_placement(vessel, placement) -> Deployment:
@@ -150,13 +169,16 @@ def deploy_placement(vessel, placement) -> Deployment:
         timings[name] = round(now - t, 3)
         t = now
 
+    if placement.blocked:
+        raise CannotDeploy(placement.blocked)
     dev = placement.device
     env = make_envelope(placement)
     field = WallField(vessel.capped)
     margin = 0.2 * (placement.s_end - placement.s_start)   # the braid can lengthen past the planned start
     res = bridge_openings(expand(env, field, dev, release_span=(placement.s_start - margin, placement.s_end)),
                           env, field, dev)
-    neck_rows = (env.u >= placement.neck_span[0]) & (env.u <= placement.neck_span[1])
+    neck_rows = (None if placement.neck_span is None else
+                 (env.u >= placement.neck_span[0]) & (env.u <= placement.neck_span[1]))
     labels = classify_openings(res, placement.aneurysm_point, neck_rows=neck_rows, field=field,
                                wire_radius=dev.wire_radius)
     lap("expand")
@@ -164,8 +186,8 @@ def deploy_placement(vessel, placement) -> Deployment:
         braid = lay_braid(res.points, env.u, dev, placement.s_end, toward=-1)   # far end grips first
     except BraidError as e:
         if env.u[0] <= 1e-6:   # laid upstream from the far end: only the vessel start can stop it
-            raise OutOfDeviceRange("vessel end", f"{e}; the vessel starts {placement.s_end:.1f} mm before the stent's "
-                                                 f"far end, too close for this device to open fully") from e
+            raise CannotDeploy(f"{e}; the vessel starts {placement.s_end:.1f} mm before the stent's far end, "
+                               f"too close for this device to open fully") from e
         raise
     # Wires run between envelope grid points, so at a sharp aneurysm rim they can cut the wall; touching
     # exactly also cuts off fluid pockets in the solid.
@@ -181,12 +203,15 @@ def deploy_placement(vessel, placement) -> Deployment:
     checks = [check_no_penetration(braid, field, dev),
               check_apposition(braid, field, dev, labels, envelope_points=res.points),
               check_wire_lengths(braid, dev), check_spacing(braid), check_kinks(braid, dev), check_converged(res),
-              check_outputs(stent, fluid, fluid_error), check_aneurysm_opening(labels)]
+              check_outputs(stent, fluid, fluid_error),
+              check_aneurysm_opening(labels, has_aneurysm=placement.aneurysm_point is not None),
+              check_end_squeeze(placement)]
     coverage = metal_coverage(braid, res.points, labels, dev)
+    openings = opening_coverage(braid, res.points, labels, dev)
     lap("checks")
     return Deployment(placement=placement, envelope=env, expansion=res, labels=labels, braid=braid, stent=stent,
                       fluid=fluid, fluid_error=fluid_error, checks=checks, coverage=coverage, field=field,
-                      timings=timings)
+                      timings=timings, openings_covered=openings)
 
 
 def replay_braids(dep: Deployment) -> list[list[np.ndarray]]:
@@ -212,13 +237,16 @@ def write_outputs(run_dir: Path, vessel, dep: Deployment) -> None:
 def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, case_id: str | None = None,
                 inlet_near: np.ndarray | None = None, path_index: int | None = None,
                 device: BraidedDevice | None = None, scale: float = 1.0, seeds=None,
-                centre_s: float | None = None) -> RunResult:
+                centre_s: float | None = None, far_end: float | None = None) -> RunResult:
+    """One vessel end to end. With `far_end` the stent is placed there (on `path_index`, else the default
+    path); otherwise it is suggested from `aneurysm_point` (moved to `centre_s` or given `device` if set).
+    Never raises: category is within_limits, with_findings, failed, could_not_deploy or error."""
     surface_path, out_root = Path(surface_path), Path(out_root)
     case_id = case_id or surface_path.stem
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     run_dir = out_root / case_id / run_id
     run_dir.mkdir(parents=True, exist_ok=True)
-    aneurysm_point = np.asarray(aneurysm_point, float)
+    aneurysm_point = None if aneurysm_point is None else np.asarray(aneurysm_point, float)
     timings: dict[str, float] = {}
     metrics: dict = {"case_id": case_id, "run_id": run_id, "surface": str(surface_path),
                      "aneurysm_point": aneurysm_point}
@@ -228,7 +256,20 @@ def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, 
         vessel.centrelines.save(run_dir / "centreline.vtp")
         timings["prepare"] = round(time.time() - t, 3)
         t = time.time()
-        placement = plan_placement(vessel, aneurysm_point, path_index=path_index, device=device, centre_s=centre_s)
+        if far_end is not None:
+            placement = place(vessel, default_path(vessel) if path_index is None else path_index, far_end, device,
+                              aneurysm_point)
+        elif aneurysm_point is not None:
+            placement = suggest(vessel, aneurysm_point, path_index)
+            if device is not None or centre_s is not None:
+                centre = (placement.s_start + placement.s_end) / 2 if centre_s is None else centre_s
+                placement = _centred(vessel, placement.path_index, centre, placement.neck_span, aneurysm_point,
+                                     device)
+        else:
+            raise CannotDeploy("no aneurysm point to suggest from and no far end to place at")
+        if placement.blocked:
+            metrics["placement"] = placement_metrics(placement)
+            raise CannotDeploy(placement.blocked)
         metrics["device"] = asdict(placement.device)
         metrics["placement"] = placement_metrics(placement)
         timings["place"] = round(time.time() - t, 3)
@@ -238,11 +279,11 @@ def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, 
         timings.update(dep.timings)
         timings["export"] = round(dep.timings.get("export", 0.0) + time.time() - t, 3)
         metrics.update(dep.metrics())
-        passed = dep.passed
-        category = "passed" if passed else "failed"
-    except OutOfDeviceRange as e:
-        category, passed = "out_of_device_range", False
-        metrics["out_of_range"] = {"reason": e.reason, "message": str(e)}
+        category = dep.status
+        passed = category == "within_limits"
+    except CannotDeploy as e:
+        category, passed = "could_not_deploy", False
+        metrics["could_not_deploy"] = str(e)
     except Exception as e:
         category, passed = "error", False
         metrics["error"] = f"{type(e).__name__}: {e}"

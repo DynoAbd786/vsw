@@ -295,7 +295,7 @@ def classify_openings(result: ExpansionResult, aneurysm_point: np.ndarray,
         ids_neck = ids
     out = np.full(capped.shape, WALL, np.int8)
     out[capped] = BRANCH_OPENING
-    if ids_neck:
+    if ids_neck and aneurysm_point is not None:      # without an aneurysm point every opening is a branch
         dist = {k: np.min(np.linalg.norm(result.points[lab == k] - aneurysm_point, axis=1)) for k in ids_neck}
         out[lab == min(dist, key=dist.get)] = ANEURYSM_OPENING
     return out

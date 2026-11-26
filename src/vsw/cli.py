@@ -4,7 +4,7 @@ import sys
 
 import numpy as np
 
-EXIT = {"passed": 0, "failed": 1, "out_of_device_range": 2, "error": 3}
+EXIT = {"within_limits": 0, "with_findings": 1, "could_not_deploy": 2, "failed": 3, "error": 3}
 
 
 def _point(text: str) -> np.ndarray:
@@ -40,12 +40,15 @@ def _cmd_deploy(args) -> int:
                     device=device, scale=args.scale, seeds=seeds, centre_s=args.centre)
     print(f"{r.case_id}: {r.category}")
     for c in r.metrics.get("checks", []):
-        print(f"  {'ok  ' if c['passed'] else 'FAIL'} {c['name']:15s} {c['value']:.4g} (limit {c['limit']:.4g}) {c['detail']}")
+        mark = "n/a " if c["passed"] is None else "ok  " if c["passed"] else ("FAIL" if c["kind"] == "tool" else "over")
+        print(f"  {mark} {c['name']:15s} {c['value']:.4g} (limit {c['limit']:.4g}) {c['detail']}")
     if r.metrics.get("coverage") is not None:
         print(f"  metal coverage over the opening: {r.metrics['coverage']:.1%}")
-    for key in ("out_of_range", "error"):
+    for w in r.metrics.get("warnings", []):
+        print(f"  warning: {w['message']}")
+    for key in ("could_not_deploy", "error"):
         if key in r.metrics:
-            print(f"  {r.metrics[key] if key == 'error' else r.metrics[key]['message']}")
+            print(f"  {r.metrics[key]}")
     print(f"  results: {r.run_dir}")
     return EXIT[r.category]
 
@@ -87,7 +90,7 @@ def _cmd_points(args) -> int:
 def _cmd_batch(args) -> int:
     from vsw.batch import run_batch
     r = run_batch(args.models_dir, args.points, args.out)
-    print(f"passed {r.counts['passed']} / total {r.total} ({r.pass_rate:.0%}); {r.counts}")
+    print(f"within limits {r.counts['within_limits']} / total {r.total} ({r.pass_rate:.0%}); {r.counts}")
     print(f"report: {args.out}/report.md")
     return 0
 

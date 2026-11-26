@@ -15,10 +15,11 @@ from vsw.field import WallField
 @dataclass(frozen=True)
 class Check:
     name: str
-    passed: bool
+    passed: bool | None      # None: not applicable
     value: float
     limit: float
     detail: str = ""
+    kind: str = "finding"    # "tool": vsw did something wrong; "finding": what happened in this anatomy
 
 
 def _all_points(braid: Braid) -> np.ndarray:
@@ -36,13 +37,24 @@ def _labels_at(braid: Braid, labels: np.ndarray) -> np.ndarray:
 def check_no_penetration(braid: Braid, field: WallField, device: BraidedDevice, tol: float = 0.005) -> Check:
     d, _ = field.signed_distance(_dense_wires(braid, 0.002))   # between vertices too, every 2 µm
     value = float(d.max() + device.wire_radius)  # how far the wire surface pokes past the wall
-    return Check("no_penetration", value <= tol, value, tol, "max along the wires (every 2 µm) of wall distance + wire radius")
+    return Check("no_penetration", value <= tol, value, tol, "max along the wires (every 2 µm) of wall distance + wire radius", kind="tool")
 
 
-def check_aneurysm_opening(labels: np.ndarray) -> Check:
+def check_aneurysm_opening(labels: np.ndarray, has_aneurysm: bool = True) -> Check:
+    if not has_aneurysm:
+        return Check("aneurysm_opening", None, 0.0, 1.0, "no aneurysm point marked")
     n = int((labels == ANEURYSM_OPENING).sum())
     return Check("aneurysm_opening", n > 0, float(n), 1.0,
                  "" if n else "the stent crosses no opening at the aneurysm neck")
+
+
+def check_end_squeeze(placement) -> Check:
+    """How much the vessel squeezes the device at its narrower end, against the usual 30%."""
+    from vsw.placement import MAX_COMPRESSION, _end_diameters
+    d = min(_end_diameters(placement.path, placement.s_start, placement.s_end))
+    squeeze = max(0.0, 1.0 - d / placement.device.diameter)
+    return Check("end_squeeze", squeeze <= MAX_COMPRESSION, squeeze, MAX_COMPRESSION,
+                 f"narrower end {d:.2f} mm in a {placement.device.diameter} mm device")
 
 
 OPENING_BAND = 0.5  # mm around an opening where wires may lift off its rim without counting
@@ -69,7 +81,7 @@ def check_apposition(braid: Braid, field: WallField, device: BraidedDevice, labe
 def check_wire_lengths(braid: Braid, device: BraidedDevice, rtol: float = 0.01) -> Check:
     lengths = np.array([np.linalg.norm(np.diff(w, axis=0), axis=1).sum() for w in braid.wires])
     value = float(np.max(np.abs(lengths / device.wire_length - 1.0)))
-    return Check("wire_lengths", value <= rtol, value, rtol, f"design wire length {device.wire_length:.2f} mm")
+    return Check("wire_lengths", value <= rtol, value, rtol, f"design wire length {device.wire_length:.2f} mm", kind="tool")
 
 
 def check_spacing(braid: Braid, n_samples: int = 50, limit: float = 1.5) -> Check:
@@ -118,7 +130,7 @@ def check_converged(result: ExpansionResult, max_steps: int = 20000) -> Check:
     finite = bool(np.all(np.isfinite(result.points)))
     ok = result.converged and finite
     return Check("converged", ok, float(result.steps), float(max_steps),
-                 "" if ok else ("NaN in expansion" if not finite else "expansion hit the step limit"))
+                 "" if ok else ("NaN in expansion" if not finite else "expansion hit the step limit"), kind="tool")
 
 
 def check_outputs(stent: pv.PolyData, fluid: pv.PolyData | None, fluid_error: str | None) -> Check:
@@ -135,7 +147,7 @@ def check_outputs(stent: pv.PolyData, fluid: pv.PolyData | None, fluid_error: st
             problems.append("fluid is not manifold")
         if rep["bodies"] != 1:
             problems.append(f"fluid has {rep['bodies']} separate solids")
-    return Check("outputs", not problems, float(len(problems)), 0.0, "; ".join(problems))
+    return Check("outputs", not problems, float(len(problems)), 0.0, "; ".join(problems), kind="tool")
 
 
 def _dense_wires(braid: Braid, step: float = 0.005) -> np.ndarray:
@@ -149,11 +161,10 @@ def _dense_wires(braid: Braid, step: float = 0.005) -> np.ndarray:
     return np.concatenate(out)
 
 
-def metal_coverage(braid: Braid, points: np.ndarray, labels: np.ndarray, device: BraidedDevice,
-                   sample: float = 0.01) -> float | None:
-    """Fraction of the aneurysm-opening surface (of the expanded envelope) covered by wire."""
+def _coverage(braid: Braid, points: np.ndarray, cells: np.ndarray, device: BraidedDevice, sample: float = 0.01):
+    """Fraction of the expanded-envelope surface over `cells` (a (n_u, n_v) mask) covered by wire."""
     n_u, n_v, _ = points.shape
-    ii, jj = np.nonzero(labels[:-1] == ANEURYSM_OPENING)
+    ii, jj = np.nonzero(cells[:-1])
     if len(ii) == 0:
         return None
     p00 = points[ii, jj]
@@ -169,3 +180,34 @@ def metal_coverage(braid: Braid, points: np.ndarray, labels: np.ndarray, device:
     d, _ = cKDTree(_dense_wires(braid)).query(samples.reshape(-1, 3), distance_upper_bound=device.wire_radius)
     covered = d < device.wire_radius
     return float((weight * covered).sum() / weight.sum())
+
+
+def metal_coverage(braid: Braid, points: np.ndarray, labels: np.ndarray, device: BraidedDevice,
+                   sample: float = 0.01) -> float | None:
+    """Fraction of the aneurysm-opening surface (of the expanded envelope) covered by wire."""
+    return _coverage(braid, points, labels == ANEURYSM_OPENING, device, sample)
+
+
+def opening_coverage(braid: Braid, points: np.ndarray, labels: np.ndarray, device: BraidedDevice) -> list[dict]:
+    """Every opening the stent crosses (connected opening cells, wrapping around the stent), upstream first:
+    its label (aneurysm or branch) and the fraction of it covered by wire."""
+    from scipy.ndimage import label as connected
+    lab, n = connected(labels != WALL)
+    n_v = labels.shape[1]
+    parent = list(range(n + 1))
+
+    def find(k):
+        while parent[k] != k:
+            k = parent[k]
+        return k
+    for a, b in zip(lab[:, -1], lab[:, 0]):       # join pieces across the seam
+        if a and b:
+            parent[find(a)] = find(b)
+    roots = np.array([find(k) for k in range(n + 1)])
+    lab = roots[lab]
+    out = []
+    for k in sorted((k for k in np.unique(lab) if k), key=lambda k: np.nonzero(lab == k)[0].mean()):
+        cells = lab == k
+        name = "aneurysm" if (labels[cells] == ANEURYSM_OPENING).any() else "branch"
+        out.append({"label": name, "index": len(out), "coverage": _coverage(braid, points, cells, device)})
+    return out

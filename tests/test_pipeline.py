@@ -19,7 +19,7 @@ def test_deploy_side_aneurysm_end_to_end(tmp_path):
     assert code == 0, m
     for f in ["combined.vtm", "fluid.stl", "centreline.vtp", "placement.json", "metrics.json", "frames/envelope.npz"]:
         assert (run / f).exists(), f
-    assert m["category"] == "passed" and 0.2 < m["coverage"] < 0.4
+    assert m["category"] == "within_limits" and 0.2 < m["coverage"] < 0.4
     assert pv.read(run / "fluid.stl").n_open_edges == 0
 
 
@@ -35,12 +35,14 @@ def test_deploy_across_side_branch_passes(tmp_path):
 
 
 @pytest.mark.vmtk
-def test_out_of_range_category(tmp_path):
+def test_vessel_wider_than_any_device_deploys_with_findings(tmp_path):
+    # user-led: a 6 mm vessel gets the largest device and a warning, not a refusal
     src = tmp_path / "wide.vtp"
     side_aneurysm(r=3.0, sac_r=4.0, sac_offset=6.0).save(src)
-    assert main(["deploy", str(src), "--aneurysm", "0,10,0", "--inlet-near", "0,0,-18", "--out", str(tmp_path)]) == 2
+    assert main(["deploy", str(src), "--aneurysm", "0,10,0", "--inlet-near", "0,0,-18", "--out", str(tmp_path)]) == 1
     m = json.loads(next((tmp_path / "wide").glob("*/metrics.json")).read_text())
-    assert m["category"] == "out_of_device_range"
+    assert m["category"] == "with_findings" and m["device"]["diameter"] == 5.0
+    assert "diameter" in [w["code"] for w in m["warnings"]]
 
 
 def test_error_never_raises(tmp_path, monkeypatch):
@@ -71,7 +73,7 @@ def test_deploy_placement_matches_deploy_case(side_vessel):
     dep = deploy_placement(side_vessel, plan_placement(side_vessel, np.array([0, 7.0, 0])))
     assert dep.passed
     assert [c.name for c in dep.checks] == ["no_penetration", "apposition", "wire_lengths", "spacing", "kinks",
-                                            "converged", "outputs", "aneurysm_opening"]
+                                            "converged", "outputs", "aneurysm_opening", "end_squeeze"]
     assert 0.15 < dep.coverage < 0.4 and dep.fluid is not None
 
 
@@ -117,13 +119,44 @@ def test_replay_braids_follow_the_unsheathing(side_vessel):
 
 
 @pytest.mark.vmtk
-def test_braid_running_past_the_vessel_start_is_out_of_range(straight_vessel):
+def test_braid_running_past_the_vessel_start_cannot_deploy(straight_vessel):
     # review: the braid is laid upstream now, so it can only run off at the vessel start
     from helpers import fixed_placement
     from vsw.device import BraidedDevice
-    from vsw.pipeline import deploy_placement
-    from vsw.placement import OutOfDeviceRange
+    from vsw.pipeline import CannotDeploy, deploy_placement
     p = fixed_placement(straight_vessel, BraidedDevice(5.0, 35.0), 5.0, 40.0)   # oversized: it lengthens a lot
-    with pytest.raises(OutOfDeviceRange) as e:
+    with pytest.raises(CannotDeploy, match="vessel start"):
         deploy_placement(straight_vessel, p)
-    assert e.value.reason == "vessel end" and "vessel start" in str(e.value)
+
+
+
+@pytest.mark.vmtk
+def test_deploy_without_an_aneurysm(tmp_path):
+    from vsw.pipeline import deploy_case
+    src = tmp_path / "side.vtp"
+    side_aneurysm().save(src)
+    r = deploy_case(src, None, tmp_path, inlet_near=np.array([0, 0, -18.0]), far_end=23.0, path_index=0)
+    assert r.category in ("within_limits", "with_findings"), r.metrics
+    assert r.metrics["placement"]["s_end"] == 23.0
+    assert [o["label"] for o in r.metrics["openings_covered"]] == ["branch"]          # the sac, unnamed
+    assert [c for c in r.metrics["checks"] if c["name"] == "aneurysm_opening"][0]["passed"] is None
+
+
+@pytest.mark.vmtk
+def test_warning_plan_deploys_with_findings(tmp_path):
+    from shapes import side_aneurysm_tapered
+    from vsw.pipeline import deploy_case
+    src = tmp_path / "tapered.vtp"
+    side_aneurysm_tapered().save(src)
+    r = deploy_case(src, np.array([0, 7.0, 0]), tmp_path, inlet_near=np.array([0, 0, -18.0]))
+    assert r.category == "with_findings", r.metrics
+    assert "taper" in [w["code"] for w in r.metrics["warnings"]]
+
+
+@pytest.mark.vmtk
+def test_blocked_plan_is_could_not_deploy(tmp_path):
+    from vsw.pipeline import deploy_case
+    src = tmp_path / "side.vtp"
+    side_aneurysm().save(src)
+    r = deploy_case(src, None, tmp_path, inlet_near=np.array([0, 0, -18.0]), far_end=100.0, path_index=0)
+    assert r.category == "could_not_deploy" and "past the end" in r.metrics["could_not_deploy"]

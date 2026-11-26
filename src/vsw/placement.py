@@ -392,12 +392,30 @@ def place(vessel: Vessel, path_index: int, far_end_s: float, device: BraidedDevi
 
 
 def _centred(vessel, path_index, centre, neck, aneurysm_point, device=None):
-    """place() with the stent centred at `centre` (two passes: the length depends on the far end)."""
+    """place() with the stent centred at `centre`. Auto takes its diameter from one sizing pass, then the
+    shortest rated length that, centred on its own deployed length, covers the neck plus landing zones
+    without running off the path; failing that, the last one that is not blocked."""
     path = vessel.paths[path_index]
-    p = place(vessel, path_index, min(centre + AUTO_LENGTH / 2, path.length), device, aneurysm_point, neck)
-    half = (p.s_end - p.s_start) / 2
-    return place(vessel, path_index, min(centre + half, path.length), p.device if device is None else device,
-                 aneurysm_point, neck)
+    if device is None:
+        p0 = place(vessel, path_index, min(centre + AUTO_LENGTH / 2, path.length), None, aneurysm_point, neck)
+        devices = [BraidedDevice(p0.device.diameter, float(L)) for L in RATED_LENGTHS]
+    else:
+        devices = [device]
+    fallback = None
+    for dev in devices:
+        far = min(centre + dev.length / 2, path.length)
+        for _ in range(3):      # the deployed length depends on where the stent sits
+            p = place(vessel, path_index, far, dev, aneurysm_point, neck)
+            if p.blocked:
+                break
+            far = min(centre + (p.s_end - p.s_start) / 2, path.length)
+        p = place(vessel, path_index, far, dev, aneurysm_point, neck)
+        if p.blocked:
+            continue
+        fallback = fallback or p
+        if "length" not in {w.code for w in p.warnings}:
+            return p
+    return fallback or p
 
 
 def suggest(vessel: Vessel, aneurysm_point: np.ndarray, path_index: int | None = None) -> Placement:
@@ -432,3 +450,10 @@ def suggest(vessel: Vessel, aneurysm_point: np.ndarray, path_index: int | None =
         p = _centred(vessel, i, s_a, None, a)
         w = PlanWarning("aneurysm_far" if far_away else "no_neck", str(e))
         return Placement(**{**p.__dict__, "warnings": p.warnings + (w,)})
+
+
+def default_path(vessel: Vessel) -> int:
+    """The path to start from: from the first inlet, to the outlet whose last 5 mm is widest."""
+    first = vessel.path_inlet[0] if vessel.path_inlet else 0
+    cands = [k for k, i in enumerate(vessel.path_inlet) if i == first] or list(range(len(vessel.paths)))
+    return max(cands, key=lambda k: float(np.mean(vessel.paths[k].radius[vessel.paths[k].s >= vessel.paths[k].length - 5])))

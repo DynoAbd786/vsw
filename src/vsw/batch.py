@@ -6,7 +6,7 @@ from pathlib import Path
 from vsw.aneurysm import read_points
 from vsw.pipeline import deploy_case
 
-CATEGORIES = ("passed", "failed", "out_of_device_range", "error")
+CATEGORIES = ("within_limits", "with_findings", "failed", "could_not_deploy", "error")
 SUFFIXES = {".vtp", ".stl", ".obj", ".vtk"}
 
 
@@ -30,28 +30,32 @@ def run_batch(models_dir: Path, points_csv: Path, out_root: Path) -> BatchReport
     for path in model_files(models_dir):
         case = path.stem
         if case not in points:
-            rows.append({"case_id": case, "category": "error", "failing_checks": [], "coverage": None,
+            rows.append({"case_id": case, "category": "could_not_deploy", "failing_checks": [], "coverage": None,
                          "seconds": 0.0, "run_dir": None, "message": "no aneurysm point in the points file"})
             continue
         point, inlet = points[case]
         r = deploy_case(path, point, out_root, case_id=case, inlet_near=inlet)
         m = r.metrics
         rows.append({"case_id": case, "category": r.category,
-                     "failing_checks": [c["name"] for c in m.get("checks", []) if not c["passed"]],
+                     "failing_checks": [c["name"] for c in m.get("checks", []) if c["passed"] is False],
                      "coverage": m.get("coverage"), "seconds": m.get("timings", {}).get("total"),
                      "run_dir": str(r.run_dir),
-                     "message": m.get("error") or m.get("out_of_range", {}).get("message", "")})
+                     "message": m.get("error") or m.get("could_not_deploy")
+                     or "; ".join(w["message"] for w in m.get("warnings", []))})
     counts = {c: sum(r["category"] == c for r in rows) for c in CATEGORIES}
     total = len(rows)
-    report = BatchReport(total=total, counts=counts, pass_rate=counts["passed"] / total if total else 0.0, rows=rows)
+    report = BatchReport(total=total, counts=counts, pass_rate=counts["within_limits"] / total if total else 0.0, rows=rows)
     (out_root / "report.json").write_text(json.dumps(asdict(report), indent=2))
     (out_root / "report.md").write_text(_markdown(report))
     return report
 
 
 def _markdown(r: BatchReport) -> str:
-    order = {"error": 0, "failed": 1, "out_of_device_range": 2, "passed": 3}
-    lines = [f"# Batch report", "", f"**passed {r.counts['passed']} / total {r.total} ({r.pass_rate:.0%})**", "",
+    order = {c: k for k, c in enumerate(("error", "failed", "could_not_deploy", "with_findings", "within_limits"))}
+    lines = [f"# Batch report", "",
+             f"**within limits {r.counts['within_limits']} / total {r.total} ({r.pass_rate:.0%})**", "",
+             "Within limits: every check inside its usual limit and no plan warnings. With findings: deployed, but "
+             "the anatomy is outside the device's usual limits somewhere (a finding, not a fault).", "",
              "| category | count |", "|---|---|"]
     lines += [f"| {c} | {r.counts[c]} |" for c in CATEGORIES]
     lines += ["", "| case | category | failing checks | coverage | seconds | note |", "|---|---|---|---|---|---|"]

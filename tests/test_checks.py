@@ -137,3 +137,31 @@ def test_kink_limit_comes_from_the_wire(cyl):
     assert check_kinks(b, thick).limit == pytest.approx(check_kinks(b, dev).limit / 2)
     stiff = dataclasses.replace(dev, max_wire_strain=0.04)
     assert check_kinks(b, stiff).limit == pytest.approx(check_kinks(b, dev).limit / 2)
+
+
+def test_tool_and_finding_kinds(cyl_base):
+    from vsw.checks import check_kinks
+    b, f, dev, labels, pts, _ = cyl_base
+    res = ExpansionResult(points=pts, state=np.zeros(pts.shape[:2], np.int8), converged=True, steps=300,
+                          seconds=0.1, frames=pts[None].astype(np.float32))
+    assert {check_no_penetration(b, f, dev).kind, check_wire_lengths(b, dev).kind, check_converged(res).kind,
+            check_outputs(stent_mesh(b, dev), None, "x").kind} == {"tool"}
+    assert {check_apposition(b, f, dev, labels).kind, check_spacing(b).kind, check_kinks(b, dev).kind} == {"finding"}
+
+
+def test_no_aneurysm_point_makes_aneurysm_check_not_applicable():
+    from vsw.checks import check_aneurysm_opening
+    c = check_aneurysm_opening(np.zeros((5, 8), np.int8), has_aneurysm=False)
+    assert c.passed is None and c.kind == "finding"
+
+
+def test_opening_coverage_per_opening(cyl_base):
+    from vsw.checks import opening_coverage
+    from vsw.deploy import BRANCH_OPENING
+    b, _, dev, _, pts, _ = cyl_base
+    u = np.linspace(0, 30, pts.shape[0])
+    rows = np.where((u >= 7) & (u <= 12), ANEURYSM_OPENING, np.where((u >= 16) & (u <= 20), BRANCH_OPENING, WALL))
+    labels = np.broadcast_to(rows[:, None], pts.shape[:2]).astype(np.int8).copy()
+    cov = opening_coverage(b, pts, labels, dev)
+    assert [c["label"] for c in cov] == ["aneurysm", "branch"]
+    assert all(0.2 < c["coverage"] < 0.45 for c in cov)
