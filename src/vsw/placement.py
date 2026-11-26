@@ -36,14 +36,22 @@ class OutOfDeviceRange(ValueError):
 
 
 @dataclass(frozen=True)
+class PlanWarning:
+    code: str      # diameter | taper | length | aneurysm_far | no_neck
+    message: str
+
+
+@dataclass(frozen=True)
 class Placement:
     path_index: int
     path: Path
     s_start: float
     s_end: float
-    neck_span: tuple[float, float]
+    neck_span: tuple[float, float] | None
     device: BraidedDevice
-    aneurysm_point: np.ndarray
+    aneurysm_point: np.ndarray | None
+    warnings: tuple[PlanWarning, ...] = ()
+    blocked: str | None = None     # why it cannot be deployed at all (it runs past an end of the path)
 
 
 def _locator(vessel: Vessel) -> vtk.vtkOBBTree:
@@ -284,3 +292,143 @@ def plan_placement(vessel: Vessel, aneurysm_point: np.ndarray, path_index: int |
             except OutOfDeviceRange as e:
                 first = first or e
     raise first
+
+
+# ---- user-led placement: the user chooses path, far end and device; anatomy only ever warns -------------
+
+AUTO_LENGTH = 10.0      # mm rated length when nothing says otherwise (no aneurysm to cover)
+SUGGEST_MAX_SIN = 0.999   # as braid.MAX_SIN: the helix angle stays below 90° in a ring wider than rated
+
+
+def near_end(path: Path, far_end_s: float, device: BraidedDevice, step: float = 0.05) -> float:
+    """Where the near (upstream) end lands when the far end is at `far_end_s`: walk upstream spending the wire
+    length ring by ring with lay_braid's helix rule, each ring opened to the smaller of the rated envelope and
+    the vessel (inscribed radius less a wire radius). -inf if the wire is not used up before the path start."""
+    sin0 = np.sin(np.radians(device.braid_angle_deg))
+    used, s = 0.0, float(far_end_s)
+    total = device.wire_length
+    while s > 0.0:
+        ds = min(step, s)
+        r = min(device.rated_envelope_radius, path.radius_at(s - ds / 2) - device.wire_radius)
+        sin_a = min(SUGGEST_MAX_SIN, sin0 * max(r, 1e-6) / device.rated_envelope_radius)
+        per_mm = 1.0 / np.sqrt(1.0 - sin_a ** 2)        # wire length per mm along the axis
+        if used + ds * per_mm >= total:
+            return s - (total - used) / per_mm
+        used += ds * per_mm
+        s -= ds
+    return -np.inf
+
+
+def _end_diameters(path: Path, s_start: float, s_end: float) -> tuple[float, float]:
+    return (2 * float(_radii(path, s_start, s_start + END_ZONE).mean()),
+            2 * float(_radii(path, s_end - END_ZONE, s_end).mean()))
+
+
+def place(vessel: Vessel, path_index: int, far_end_s: float, device: BraidedDevice | None = None,
+          aneurysm_point: np.ndarray | None = None, neck_span: tuple[float, float] | None = None,
+          landing: float = 3.0) -> Placement:
+    """The stent with its far end at `far_end_s` on path `path_index`; the near end follows from the braid.
+
+    `device` None is Auto: the smallest rated diameter at or above the widest vessel under the stent (outside
+    the neck), and the shortest rated length that covers the neck plus `landing` each side, or AUTO_LENGTH
+    without a neck. Anatomy outside the device's labelled use is a warning; only running past either end of
+    the path blocks."""
+    path = vessel.paths[path_index]
+    far = float(far_end_s)
+    warnings: list[PlanWarning] = []
+    neck = tuple(neck_span) if neck_span is not None else None
+    if not 0.0 <= far <= path.length + 1e-9:
+        dev = device or BraidedDevice(RATED_DIAMETERS[0], AUTO_LENGTH)
+        return Placement(path_index, path, far - dev.length, far, neck, dev, aneurysm_point, (),
+                         f"the far end is past the end of the path ({far:.1f} mm of {path.length:.1f} mm)")
+
+    def covers(dev):
+        n = near_end(path, far, dev)
+        return neck is None or (n <= neck[0] - landing + 1e-9 and far >= neck[1] + landing - 1e-9)
+
+    def shortest(diameter):
+        if neck is None:
+            return BraidedDevice(diameter, AUTO_LENGTH)
+        for L in RATED_LENGTHS:
+            if covers(BraidedDevice(diameter, float(L))):
+                return BraidedDevice(diameter, float(L))
+        return BraidedDevice(diameter, float(RATED_LENGTHS[-1]))
+
+    dev = device
+    if dev is None:
+        diameter = RATED_DIAMETERS[0]
+        for _ in range(8):
+            dev = shortest(diameter)
+            n = max(near_end(path, far, dev), 0.0)
+            under = (path.s >= n) & (path.s <= far)
+            if neck is not None:
+                under &= (path.s < neck[0]) | (path.s > neck[1])
+            d_vessel = 2 * float(path.radius[under].max()) if under.any() else 2 * path.radius_at(far)
+            fits = [d for d in RATED_DIAMETERS if d >= d_vessel - 1e-9]
+            new = fits[0] if fits else RATED_DIAMETERS[-1]
+            if new <= diameter:
+                break
+            diameter = new
+        dev = shortest(diameter)
+        if not fits:
+            warnings.append(PlanWarning("diameter", f"the vessel is {d_vessel:.2f} mm wide under the stent, wider "
+                                                    f"than the largest device ({RATED_DIAMETERS[-1]} mm)"))
+        elif d_vessel < MIN_VESSEL:
+            warnings.append(PlanWarning("diameter", f"the vessel is {d_vessel:.2f} mm wide, below the "
+                                                    f"{MIN_VESSEL} mm devices are labelled for"))
+    s_start = near_end(path, far, dev)
+    if not np.isfinite(s_start):
+        return Placement(path_index, path, 0.0, far, neck, dev, aneurysm_point, tuple(warnings),
+                         "the braid would run past the vessel start: move the far end downstream or use a "
+                         "shorter device")
+    d_ends = _end_diameters(path, s_start, far)
+    if min(d_ends) < (1 - MAX_COMPRESSION) * dev.diameter:
+        warnings.append(PlanWarning("taper", f"the vessel narrows to {min(d_ends):.2f} mm at a stent end, more than "
+                                             f"{MAX_COMPRESSION:.0%} below the {dev.diameter} mm device"))
+    if neck is not None and not covers(dev):
+        warnings.append(PlanWarning("length", f"the stent does not cover the opening ({neck[0]:.1f}–{neck[1]:.1f} mm) "
+                                              f"plus {landing:g} mm each side"))
+    return Placement(path_index, path, float(s_start), far, neck, dev, aneurysm_point, tuple(warnings))
+
+
+def _centred(vessel, path_index, centre, neck, aneurysm_point, device=None):
+    """place() with the stent centred at `centre` (two passes: the length depends on the far end)."""
+    path = vessel.paths[path_index]
+    p = place(vessel, path_index, min(centre + AUTO_LENGTH / 2, path.length), device, aneurysm_point, neck)
+    half = (p.s_end - p.s_start) / 2
+    return place(vessel, path_index, min(centre + half, path.length), p.device if device is None else device,
+                 aneurysm_point, neck)
+
+
+def suggest(vessel: Vessel, aneurysm_point: np.ndarray, path_index: int | None = None) -> Placement:
+    """A best-fit stent for the aneurysm, for the user to adjust: plan_placement's choice (path, far end,
+    device) re-expressed through place(). Where plan_placement refuses, the stent is still suggested, with
+    the reason as a warning: centred on the opening when it was found, else at the point's projection onto
+    the anchor (or nearest) path."""
+    a = np.asarray(aneurysm_point, float)
+    try:
+        p = plan_placement(vessel, a, path_index=path_index)
+        return place(vessel, p.path_index, p.s_end, p.device, a, p.neck_span)
+    except OutOfDeviceRange as e:
+        tree = _locator(vessel)
+        i, s_a = locate_anchor(vessel, a, path_index, tree)
+        neck = estimate_neck_span(vessel, vessel.paths[i], a, s_a, tree)
+        p = _centred(vessel, i, (neck[0] + neck[1]) / 2, neck, a)
+        code = e.reason if e.reason in ("diameter", "taper", "length") else "length"
+        extra = () if code in {w.code for w in p.warnings} else (PlanWarning(code, str(e)),)
+        return Placement(**{**p.__dict__, "warnings": p.warnings + extra})
+    except PlacementError as e:
+        proj = [q.project(a) for q in vessel.paths]
+        far_away = min(d for _, d in proj) > MAX_POINT_DISTANCE
+        if path_index is not None:
+            i = path_index
+        else:
+            try:
+                i = locate_anchor(vessel, a, None, _locator(vessel))[0] if not far_away else None
+            except PlacementError:
+                i = None
+            i = int(np.argmin([d for _, d in proj])) if i is None else i
+        s_a = vessel.paths[i].project(a)[0]
+        p = _centred(vessel, i, s_a, None, a)
+        w = PlanWarning("aneurysm_far" if far_away else "no_neck", str(e))
+        return Placement(**{**p.__dict__, "warnings": p.warnings + (w,)})

@@ -190,3 +190,53 @@ def test_a_wide_spot_that_fits_is_never_smoothed_away(monkeypatch):
     bulge = lambda s: np.where((s >= 52.5) & (s <= 54.5), 1.6, 1.5)
     v, a = _profile_vessel(monkeypatch, bulge, neck=(48.0, 51.0))
     assert plan_placement(v, a).device.diameter == 3.25
+
+
+# ---- place by far end (user-led): warnings and blocks, never refusals ---------------------------------
+
+def test_place_by_far_end_on_a_uniform_vessel(monkeypatch):
+    from vsw.device import BraidedDevice
+    from vsw.placement import place
+    v, _ = _profile_vessel(monkeypatch, lambda s: np.full_like(s, 1.5))
+    p = place(v, 0, far_end_s=60.0, device=BraidedDevice(3.0, 10.0))
+    assert p.s_end == 60.0 and p.s_start == pytest.approx(50.0, abs=0.1) and p.warnings == () and p.blocked is None
+    q = place(v, 0, far_end_s=65.0, device=BraidedDevice(3.0, 10.0))
+    assert q.s_start - p.s_start == pytest.approx(5.0, abs=0.1)
+
+
+def test_near_end_follows_a_narrowing(monkeypatch):
+    # the braid lengthens where it opens less: the near end is walked through the vessel, not a median
+    from vsw.device import BraidedDevice
+    from vsw.placement import place
+    v, _ = _profile_vessel(monkeypatch, lambda s: np.where(s < 55.0, 1.2, 1.5))
+    p = place(v, 0, far_end_s=60.0, device=BraidedDevice(3.0, 10.0))
+    assert 60.0 - p.s_start > 10.5
+
+
+def test_out_of_range_is_a_warning_not_a_refusal(monkeypatch):
+    from vsw.placement import place
+    v, _ = _profile_vessel(monkeypatch, lambda s: np.where(s >= 58.0, 0.6, 1.5))
+    p = place(v, 0, far_end_s=60.0, device=None)
+    assert {w.code for w in p.warnings} == {"taper"} and p.blocked is None
+
+
+def test_auto_diameter_too_wide_takes_the_largest_and_warns(monkeypatch):
+    from vsw.placement import place
+    v, _ = _profile_vessel(monkeypatch, lambda s: np.full_like(s, 2.7))
+    p = place(v, 0, far_end_s=60.0)
+    assert p.device.diameter == 5.0 and p.device.length == 10.0 and "diameter" in {w.code for w in p.warnings}
+
+
+def test_blocked_past_either_end(monkeypatch):
+    from vsw.device import BraidedDevice
+    from vsw.placement import place
+    v, _ = _profile_vessel(monkeypatch, lambda s: np.full_like(s, 1.5))
+    assert "past the end" in place(v, 0, far_end_s=101.0, device=BraidedDevice(3.0, 10.0)).blocked
+    assert "vessel start" in place(v, 0, far_end_s=4.0, device=BraidedDevice(3.0, 10.0)).blocked
+
+
+def test_suggest_never_raises_for_anatomy(monkeypatch):
+    from vsw.placement import suggest
+    v, a = _profile_vessel(monkeypatch, lambda s: np.where(s >= 52.5, 0.3, 1.5))   # narrows inside the coverage: nothing fits
+    p = suggest(v, a)
+    assert p.blocked is None and "taper" in {w.code for w in p.warnings} and p.neck_span == (48.0, 50.5)
