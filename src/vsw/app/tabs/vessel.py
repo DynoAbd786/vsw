@@ -2,7 +2,7 @@
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtWidgets import (QAbstractItemView, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QComboBox, QAbstractItemView, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
                                QPushButton, QTableWidget, QTableWidgetItem)
 
 from vsw.app.session import Action, Step
@@ -56,19 +56,19 @@ class LoadGroup(Group):
 
 class EndsGroup(Group):
     action = Action.FIND_CENTRELINES
+    ROLES = ("Inlet", "Outlet")
 
     def __init__(self, window):
         super().__init__("Ends && centrelines", window)
-        hint = QLabel("The inlet is where blood comes in (the largest opening by default).")
+        hint = QLabel("Label each open end: an inlet is where blood comes in (several are allowed), an outlet where "
+                      "it leaves. For CFD each end becomes a boundary patch.")
         hint.setWordWrap(True)
         self.layout_.addWidget(hint)
-        self.table = QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels(["end", "radius (mm)"])
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["end", "radius (mm)", "role"])
         self.table.verticalHeader().setVisible(False)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.table.setMaximumHeight(160)
-        self.table.itemSelectionChanged.connect(self._inlet_changed)
+        self.table.setSelectionMode(QAbstractItemView.NoSelection)
+        self.table.setMaximumHeight(180)
         self.layout_.addWidget(self.table)
         row = QHBoxLayout()
         self.pick_inlet = QPushButton("Pick inlet")
@@ -89,23 +89,28 @@ class EndsGroup(Group):
     def row_count(self) -> int:
         return self.table.rowCount()
 
-    def _inlet_changed(self) -> None:
-        s, inlet = self.session, self.selected_inlet()
-        self.viewer.show_ends(s.ends, inlet)
-        if s.vessel is not None and inlet is not None and inlet != s.inlet and not self.window_.busy:
-            s.invalidate(Step.ENDS, "the inlet changed")
+    def role_box(self, end: int) -> QComboBox:
+        return self.table.cellWidget(end, 2)
+
+    def _role_changed(self, end: int, text: str) -> None:
+        s = self.session
+        if self.window_.busy or end >= len(s.end_roles):
+            return
+        had = s.vessel is not None
+        s.set_end_role(end, text.lower())
+        if had and s.vessel is None:
             self.viewer.show_aneurysm(None)
             self.viewer.show_plan(None)
             self.viewer.show_centrelines(None)
-            self.window_.refresh()
-
-    def selected_inlet(self) -> int | None:
-        rows = self.table.selectionModel().selectedRows()
-        return rows[0].row() if rows else None
+        self.viewer.show_ends(s.ends, s.end_roles.index("inlet") if "inlet" in s.end_roles else None)
+        self.window_.refresh()
 
     def choose_inlet_near(self, point: np.ndarray) -> None:
+        """Make the end nearest `point` the only inlet."""
         ends = self.session.ends
-        self.table.selectRow(int(np.argmin([np.linalg.norm(e.centre - point) for e in ends])))
+        k = int(np.argmin([np.linalg.norm(e.centre - point) for e in ends]))
+        for j in range(len(ends)):
+            self.role_box(j).setCurrentText("Inlet" if j == k else "Outlet")
 
     def update_view(self) -> None:
         s = self.session
@@ -115,9 +120,17 @@ class EndsGroup(Group):
             for i, e in enumerate(s.ends):
                 self.table.setItem(i, 0, QTableWidgetItem(str(i)))
                 self.table.setItem(i, 1, QTableWidgetItem(f"{e.radius:.2f}"))
-            if s.ends:
-                self.table.selectRow(0)
+                box = QComboBox()
+                box.addItems(self.ROLES)
+                box.currentTextChanged.connect(lambda text, k=i: self._role_changed(k, text))
+                self.table.setCellWidget(i, 2, box)
             self.inlet_seed, self.outlet_seeds = None, []
+        for i, role in enumerate(s.end_roles):
+            box = self.role_box(i)
+            if box is not None and box.currentText().lower() != role:
+                box.blockSignals(True)
+                box.setCurrentText(role.capitalize())
+                box.blockSignals(False)
         closed = s.surface is not None and not s.ends
         self.pick_inlet.setVisible(closed)
         self.pick_outlet.setVisible(closed)
@@ -141,8 +154,6 @@ class EndsGroup(Group):
         seeds = None
         if not s.ends:
             seeds = (self.inlet_seed, self.outlet_seeds) if self.inlet_seed is not None else None
-        inlet = self.selected_inlet()
-
         def done(_):
             from vsw.app.tabs.stent import show_plan_messages
             self.viewer.show_aneurysm(None)
@@ -151,7 +162,7 @@ class EndsGroup(Group):
             self.viewer.show_ends(s.ends, s.inlet)
             show_plan_messages(self.window_, s.placement)
 
-        self.window_.start_job(lambda: s.prepare(inlet=inlet, seeds=seeds), done)
+        self.window_.start_job(lambda: s.prepare(seeds=seeds), done)
 
 
 class AneurysmGroup(Group):
@@ -162,11 +173,16 @@ class AneurysmGroup(Group):
         row = QHBoxLayout()
         self.click_button = QPushButton("Click the aneurysm")
         self.click_button.clicked.connect(self.start_pick)
-        self.suggest_button = QPushButton("Suggest")
+        self.suggest_button = QPushButton("Suggest point")
+        self.suggest_button.setToolTip("Guess a point on the aneurysm (the wall that bulges most)")
         self.suggest_button.clicked.connect(self.suggest)
         row.addWidget(self.click_button)
         row.addWidget(self.suggest_button)
         self.layout_.addLayout(row)
+        self.suggest_stent_button = QPushButton("Suggest a stent")
+        self.suggest_stent_button.setToolTip("Replace the plan with a best fit for this aneurysm, to adjust from")
+        self.suggest_stent_button.clicked.connect(self.suggest_stent)
+        self.layout_.addWidget(self.suggest_stent_button)
         self.point_label = QLabel("")
         self.layout_.addWidget(self.point_label)
 
@@ -199,9 +215,22 @@ class AneurysmGroup(Group):
         if stent is not None:
             self.window_.tabs.setCurrentWidget(stent)
 
+    def suggest_stent(self) -> None:
+        if self.window_.busy or self.session.aneurysm_point is None:
+            return
+        stent = getattr(self.window_, "stent_tab", None)
+        if stent is not None:
+            stent.reset_plan_controls()
+        self.session.suggest_stent()
+        self.viewer.show_plan(self.session.placement)
+        from vsw.app.tabs.stent import show_plan_messages
+        show_plan_messages(self.window_, self.session.placement)
+        self.window_.refresh()
+
     def update_view(self) -> None:
         p = self.session.aneurysm_point
         self.point_label.setText("" if p is None else "point: " + ", ".join(f"{x:.2f}" for x in p))
+        self.suggest_stent_button.setEnabled(p is not None)
 
 
 class VesselTab(Tab):

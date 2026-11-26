@@ -28,10 +28,10 @@ def test_device_line_shows_the_stent_parameters(qtbot, prepared_hybrid):
 def test_blocked_plan_goes_to_banner_and_reason(qtbot, prepared_hybrid):
     w, _ = prepared_hybrid
     _pick(w)
-    w.stent_tab.placement.set_centre(1.0)                 # the stent would run off the vessel start
+    w.stent_tab.placement.set_far_end(2.0)                # the braid would run past the vessel start
     assert "vessel start" in w.banner.text() and "vessel start" in w.stent_tab.deploy.reason_label.text()
     assert not w.actions[Action.DEPLOY].isEnabled()
-    w.stent_tab.placement.set_centre(18.0)
+    w.stent_tab.placement.set_far_end(26.0)
     assert w.banner.text() == "" and w.actions[Action.DEPLOY].isEnabled()
 
 
@@ -107,7 +107,7 @@ def test_armed_pick_is_disarmed_when_deploy_starts(qtbot, prepared_hybrid):
 def test_deploy_explains_why_it_is_disabled(qtbot, prepared_hybrid):
     w, _ = prepared_hybrid
     assert w.stent_tab.deploy.body.isEnabled()            # a default plan: no aneurysm needed to deploy
-    w.stent_tab.placement.set_centre(1.0)
+    w.stent_tab.placement.set_far_end(2.0)
     assert w.stent_tab.deploy.reason_label.text().startswith("The braid would run past the vessel start")
     assert not w.stent_tab.deploy.body.isEnabled()
 
@@ -126,24 +126,24 @@ def test_replay_never_draws_a_stale_stent(qtbot, prepared_hybrid):
     assert w.stent_tab.deploy.player.n == 0
 
 
-def test_dragging_the_slider_moves_the_plan_live(qtbot, prepared_hybrid):
+def test_far_end_slider_moves_the_plan_live_and_commits_on_release(qtbot, prepared_hybrid):
     w, fv = prepared_hybrid
     _pick(w)
     g, committed = w.stent_tab.placement, w.session.placement
-    centre = (committed.s_start + committed.s_end) / 2
     lines = len(w.console_dock.lines())
     g.slider.setSliderDown(True)
-    g.slider.setValue(g.slider.value() - 20)                     # 2 mm upstream, still dragging
-    def drawn_centre():
+    g.slider.setValue(g.slider.value() - 20)                     # far end 2 mm upstream, still dragging
+    def drawn_far_end():
         p = [c[1][0] for c in fv.calls if c[0] == "show_plan"][-1]
-        return None if p is None else (p.s_start + p.s_end) / 2
-    qtbot.waitUntil(lambda: drawn_centre() is not None and abs(drawn_centre() - (centre - 2.0)) < 0.05, timeout=2000)
+        return None if p is None else p.s_end
+    qtbot.waitUntil(lambda: drawn_far_end() is not None and abs(drawn_far_end() - (committed.s_end - 2.0)) < 0.05,
+                    timeout=2000)
     assert w.session.placement is committed and len(w.console_dock.lines()) == lines
-    assert "from" in g.summary.text()
+    assert g.summary.text().startswith("From ")
     g.slider.setSliderDown(False)
     g.slider.sliderReleased.emit()
-    p = w.session.placement
-    assert p is not committed and (p.s_start + p.s_end) / 2 == pytest.approx(centre - 2.0, abs=0.05)
+    assert w.session.placement is not committed
+    assert w.session.placement.s_end == pytest.approx(committed.s_end - 2.0, abs=0.05)
 
 
 def test_dragging_off_the_vessel_explains_live(qtbot, prepared_hybrid):
@@ -151,9 +151,36 @@ def test_dragging_off_the_vessel_explains_live(qtbot, prepared_hybrid):
     _pick(w)
     g = w.stent_tab.placement
     g.slider.setSliderDown(True)
-    g.slider.setValue(10)                                        # 1 mm: the stent would run off the start
+    g.slider.setValue(20)                                        # far end at 2 mm: the braid runs past the start
     qtbot.waitUntil(lambda: "vessel start" in g.summary.text(), timeout=2000)
     assert w.banner.text() == "" and w.session.plan_error is None
+
+
+def test_set_far_end_by_click(qtbot, prepared_hybrid):
+    w, fv = prepared_hybrid
+    g = w.stent_tab.placement
+    g.set_far_end_button.click()
+    assert fv.pick_callback is not None
+    fv.pick_callback(np.array([2.0, 0.0, 6.0]))                  # on the wall, 24 mm along the path
+    p = w.session.placement
+    assert p.s_end == pytest.approx(p.path.project(np.array([2.0, 0.0, 6.0]))[0], abs=0.05)
+    assert fv.pick_callback is None
+
+
+def test_warning_shows_amber_and_deploy_enabled(qtbot, hybrid, tmp_path):
+    from shapes import side_aneurysm_tapered
+    w, _ = hybrid
+    src = tmp_path / "tapered.vtp"
+    side_aneurysm_tapered().save(src)
+    w.vessel_tab.load.open_path(src)
+    qtbot.waitUntil(lambda: w.session.surface is not None and not w.busy, timeout=10000)
+    w.vessel_tab.ends.choose_inlet_near(np.array([0, 0, -18.0]))
+    w.vessel_tab.ends.find_centrelines()
+    qtbot.waitUntil(lambda: w.session.vessel is not None and not w.busy, timeout=60000)
+    _pick(w)
+    assert "taper" in {x.code for x in w.session.placement.warnings}
+    assert w.banner.level == "warning" and "narrows" in w.banner.text()
+    assert w.actions[Action.DEPLOY].isEnabled()
 
 
 def test_redeploy_clears_the_old_replay_and_dragging_pauses_it(qtbot, prepared_hybrid):
@@ -168,3 +195,27 @@ def test_redeploy_clears_the_old_replay_and_dragging_pauses_it(qtbot, prepared_h
     w.stent_tab.deploy.deploy()                            # deploy again: the old replay must not be held
     assert player.n == 0 and player.dep is None
     qtbot.waitUntil(lambda: not w.busy, timeout=90000)
+
+
+def test_from_inlet_to_outlet_menus_choose_the_path(qtbot, hybrid, tmp_path):
+    from shapes import h_vessel
+    w, _ = hybrid
+    src = tmp_path / "h.vtp"
+    h_vessel().save(src)
+    w.vessel_tab.load.open_path(src)
+    qtbot.waitUntil(lambda: w.session.surface is not None and not w.busy, timeout=10000)
+    ends = w.session.ends
+    for k, e in enumerate(ends):
+        w.vessel_tab.ends.role_box(k).setCurrentText("Inlet" if e.centre[2] < 0 else "Outlet")
+    w.vessel_tab.ends.find_centrelines()
+    qtbot.waitUntil(lambda: w.session.vessel is not None and not w.busy, timeout=60000)
+    g = w.stent_tab.placement
+    inlets = [g.inlet_box.itemData(k) for k in range(g.inlet_box.count())]
+    assert sorted(inlets) == sorted(k for k, e in enumerate(ends) if e.centre[2] < 0)
+    g.inlet_box.setCurrentIndex(1)
+    g.inlet_box.activated.emit(1)
+    g.outlet_box.setCurrentIndex(0)
+    g.outlet_box.activated.emit(0)
+    v, p = w.session.vessel, w.session.placement
+    assert (v.path_inlet[p.path_index], v.path_outlet[p.path_index]) == (g.inlet_box.itemData(1),
+                                                                        g.outlet_box.itemData(0))

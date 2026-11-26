@@ -83,14 +83,46 @@ def test_new_inlet_after_deploy_announces_clearing(qtbot, prepared_hybrid):
 
 
 @pytest.mark.vmtk
-def test_choosing_another_inlet_clears_later_results(qtbot, prepared_hybrid):
+def test_changing_an_end_role_clears_later_results(qtbot, prepared_hybrid):
     # review: the 3D label moved to the new inlet but the old centrelines, plan and deployment stayed
     w, fv = prepared_hybrid
     w.vessel_tab.aneurysm.pick(np.array([0, 7.0, 0]))
     w.start_job(w.session.deploy, lambda r: None)
     qtbot.waitUntil(lambda: not w.busy and w.session.deployment is not None, timeout=90000)
     other = 1 - w.session.inlet
-    w.vessel_tab.ends.table.selectRow(other)
+    w.vessel_tab.ends.role_box(other).setCurrentText("Inlet")
+    assert w.session.end_roles[other] == "inlet"
     assert w.session.next_action() == Action.FIND_CENTRELINES and w.session.deployment is None
-    assert any("because the inlet changed" in l for l in w.console_dock.lines())
+    assert any("because the end labels changed" in l for l in w.console_dock.lines())
     assert ("show_plan", (None,)) in fv.calls and ("show_centrelines", (None,)) in fv.calls
+
+
+
+def test_role_combo_changes_roles_and_blocks_without_inlet(qtbot, hybrid, tmp_path):
+    w, _ = hybrid
+    src = tmp_path / "side.vtp"
+    side_aneurysm().save(src)
+    w.vessel_tab.load.open_path(src)
+    qtbot.waitUntil(lambda: w.session.surface is not None and not w.busy, timeout=10000)
+    g = w.vessel_tab.ends
+    assert sorted(g.role_box(k).currentText() for k in range(2)) == ["Inlet", "Outlet"]
+    inlet = w.session.end_roles.index("inlet")
+    g.role_box(inlet).setCurrentText("Outlet")
+    assert w.session.end_roles == ["outlet", "outlet"]
+    assert not w.actions[Action.FIND_CENTRELINES].isEnabled()
+    assert g.reason_label.text() == "Label at least one inlet and one outlet"
+
+
+@pytest.mark.vmtk
+def test_suggest_a_stent_button_fills_controls(qtbot, prepared_hybrid):
+    w, _ = prepared_hybrid
+    a = w.vessel_tab.aneurysm
+    assert not a.suggest_stent_button.isEnabled()                # nothing to suggest for yet
+    a.pick(np.array([0, 7.0, 0]))
+    suggested = w.session.placement
+    w.stent_tab.placement.set_far_end(suggested.s_end + 4.0)    # the user moves it away
+    assert w.session.placement.s_end != pytest.approx(suggested.s_end)
+    a.suggest_stent_button.click()
+    p = w.session.placement
+    assert p.s_end == pytest.approx(suggested.s_end) and p.neck_span is not None
+    assert w.stent_tab.placement.slider.value() == round(p.s_end * 10)

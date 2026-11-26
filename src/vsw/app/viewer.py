@@ -147,7 +147,8 @@ class Viewer:
             line = pv.lines_from_points(pts)
             line["r"] = r
             tube = line.tube(scalars="r", absolute=True, n_sides=48, capping=False)
-            self._put("plan", self._qi.add_mesh(tube, color="tab:blue", opacity=0.3, pickable=False))
+            colour = "tab:red" if placement.blocked else "tab:blue"     # red: it cannot be deployed there
+            self._put("plan", self._qi.add_mesh(tube, color=colour, opacity=0.3, pickable=False))
         self._qi.render()
 
     def show_replay_frame(self, wires, catheter) -> None:

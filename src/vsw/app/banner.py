@@ -43,7 +43,13 @@ class Banner(QFrame):
 
     def clear(self) -> None:
         self.label.setText("")
+        self._level = None
         self.hide()
+
+    @property
+    def level(self) -> str | None:
+        """"error", "warning" (amber), "info", or None when nothing is shown."""
+        return getattr(self, "_level", None) if self.label.text() else None
 
     def text(self) -> str:
         return self.label.text()

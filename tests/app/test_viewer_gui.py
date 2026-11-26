@@ -190,3 +190,23 @@ def test_result_gap_colouring_is_computed_once_per_deployment(qtbot, monkeypatch
     v.show_result(SimpleNamespace(stent=pv.Sphere(radius=1.2)))   # a new deployment is coloured afresh
     assert len(calls) == 2
     v.close()
+
+
+def test_blocked_plan_is_drawn_red(qtbot):
+    import numpy as np
+    from types import SimpleNamespace
+    from vsw.app.viewer import Viewer
+    from vsw.device import BraidedDevice
+    from vsw.placement import place
+    from vsw.vessel import Path
+    s = np.arange(0.0, 60.0 + 1e-9, 0.1)
+    v = SimpleNamespace(paths=[Path(points=np.c_[0 * s, 0 * s, s], radius=np.full_like(s, 1.5), s=s)])
+    viewer = Viewer()
+    qtbot.addWidget(viewer.widget())
+    viewer.widget().show()
+    viewer.show_plan(place(v, 0, far_end_s=30.0, device=BraidedDevice(3.0, 10.0)))
+    blue = tuple(viewer._actors["plan"].prop.color)
+    viewer.show_plan(place(v, 0, far_end_s=4.0, device=BraidedDevice(3.0, 10.0)))      # runs past the start
+    red = tuple(viewer._actors["plan"].prop.color)
+    assert red != blue and red[0] > 0.7 and red[2] < 0.3
+    viewer.close()

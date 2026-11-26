@@ -1,4 +1,5 @@
 """Stent tab: Device, Placement, Deploy."""
+import numpy as np
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QSlider,
                                QStyle, QToolButton)
@@ -74,17 +75,26 @@ class DeviceGroup(Group):
 
 
 class PlacementGroup(Group):
+    """Where the stent goes: the path (from which inlet the catheter comes, to which outlet) and where its far
+    end lands. The near end follows from the braid and is shown live."""
     action = Action.PLAN
 
     def __init__(self, window, tab):
         super().__init__("Placement", window)
         self.tab = tab
         form = QFormLayout()
-        self.path_box = QComboBox()
+        self.inlet_box = QComboBox()
+        self.outlet_box = QComboBox()
         self.slider = QSlider(Qt.Horizontal)
-        form.addRow("Path", self.path_box)
-        form.addRow("Position", self.slider)
+        self.slider.setToolTip("Where the stent's far (downstream) end lands, mm along the path")
+        form.addRow("From inlet", self.inlet_box)
+        form.addRow("To outlet", self.outlet_box)
+        form.addRow("Far end", self.slider)
         self.layout_.addLayout(form)
+        self.set_far_end_button = QPushButton("Set far end")
+        self.set_far_end_button.setToolTip("Click the vessel where the far end should land")
+        self.set_far_end_button.clicked.connect(self.start_pick)
+        self.layout_.addWidget(self.set_far_end_button)
         self.summary = QLabel("")
         self.summary.setWordWrap(True)
         self.layout_.addWidget(self.summary)
@@ -94,23 +104,33 @@ class PlacementGroup(Group):
         self._live.setSingleShot(True)
         self._live.setInterval(LIVE_MS)
         self._live.timeout.connect(self._preview_now)
-        self.slider.sliderReleased.connect(lambda: self.set_centre(self.slider.value() / TICKS_PER_MM))
+        self.slider.sliderReleased.connect(lambda: self.set_far_end(self.slider.value() / TICKS_PER_MM))
         self.slider.valueChanged.connect(self._slider_moved)
         self.slider.sliderPressed.connect(lambda: self.tab.deploy.player.pause())   # the replay would fight the preview
-        self.path_box.activated.connect(self._path_changed)
+        self.inlet_box.activated.connect(self._inlet_changed)
+        self.outlet_box.activated.connect(lambda _: self._path_changed())
 
-    def set_centre(self, s: float) -> None:
+    def set_far_end(self, s: float) -> None:
         self._live.stop()          # a preview queued before the release must not draw over the committed plan
-        self.tab.centre = float(s)
+        self.tab.far_end = float(s)
         self.tab.replan()
+
+    def start_pick(self) -> None:
+        def got(point):
+            self.window_.cancel_pick()
+            if self.window_.busy or self.session.vessel is None:
+                return
+            i = self.path_index()
+            self.set_far_end(self.session.vessel.paths[i].project(np.asarray(point, float))[0])
+        self.window_.begin_pick(got, "Click where the far end should land · Esc to cancel")
 
     def error_text(self) -> str:
         return self.session.plan_error or ""
 
     @staticmethod
     def describe(p) -> str:
-        return (f"Deployed {p.s_end - p.s_start:.1f} mm long, from {p.s_start:.1f} to {p.s_end:.1f} mm along the "
-                f"path" + (f"; neck {p.neck_span[0]:.1f}–{p.neck_span[1]:.1f} mm." if p.neck_span else "."))
+        return (f"From {max(p.s_start, 0):.1f} to {p.s_end:.1f} mm along the path ({p.s_end - p.s_start:.1f} mm "
+                f"deployed)" + (f"; opening {p.neck_span[0]:.1f}–{p.neck_span[1]:.1f} mm." if p.neck_span else "."))
 
     def _slider_moved(self, value):
         if self._syncing:
@@ -119,40 +139,63 @@ class PlacementGroup(Group):
             if not self._live.isActive():
                 self._live.start()
         else:
-            self.set_centre(value / TICKS_PER_MM)
+            self.set_far_end(value / TICKS_PER_MM)
 
     def _preview_now(self) -> None:
         """While dragging: re-plan at the slider's position and draw it, without committing or logging."""
         if self.session.vessel is None or self.window_.busy:
             return
         d, L = self.tab.device_choice
-        p = self.session.preview_plan(path_index=self.path_index(), centre_s=self.slider.value() / TICKS_PER_MM,
+        p = self.session.preview_plan(path_index=self.path_index(), far_end_s=self.slider.value() / TICKS_PER_MM,
                                       diameter=d, length=L)
         self.viewer.show_plan(p)
         self.summary.setText(p.blocked or self.describe(p))
 
-    def _path_changed(self, _):
-        self.tab.centre = None   # a position on another path means nothing here: start from automatic
-        self.tab.replan()
+    def _fill_outlets(self, inlet) -> None:
+        v = self.session.vessel
+        current = self.outlet_box.currentData()
+        self.outlet_box.clear()
+        for k, (i, o) in enumerate(zip(v.path_inlet, v.path_outlet)):
+            if i == inlet:
+                self.outlet_box.addItem(f"end {o} ({v.paths[k].length:.0f} mm)", o)
+        if current is not None and self.outlet_box.findData(current) >= 0:
+            self.outlet_box.setCurrentIndex(self.outlet_box.findData(current))
+
+    def _inlet_changed(self, _) -> None:
+        self._fill_outlets(self.inlet_box.currentData())
+        self._path_changed()
+
+    def _path_changed(self) -> None:
+        self.tab.replan()          # the far end is kept (clamped to the new path)
 
     def path_index(self) -> int | None:
-        return self.path_box.currentIndex() if self.path_box.count() else None
+        v = self.session.vessel
+        if v is None:
+            return None
+        pair = (self.inlet_box.currentData(), self.outlet_box.currentData())
+        pairs = list(zip(v.path_inlet, v.path_outlet))
+        return pairs.index(pair) if pair in pairs else (self.session.placement.path_index
+                                                         if self.session.placement else None)
 
     def update_view(self) -> None:
         s = self.session
         self._syncing = True
         try:
-            if s.vessel is not None and self._paths_of is not s.vessel:
-                self._paths_of = s.vessel
-                self.path_box.clear()
-                for i, p in enumerate(s.vessel.paths):
-                    self.path_box.addItem(f"path {i} ({p.length:.0f} mm)")
+            v = s.vessel
+            if v is not None and self._paths_of is not v:
+                self._paths_of = v
+                self.inlet_box.clear()
+                for i in dict.fromkeys(v.path_inlet):
+                    self.inlet_box.addItem(f"end {i}", i)
             p = s.placement
-            if p is not None:
-                self.path_box.setCurrentIndex(p.path_index)
+            if p is not None and v is not None:
+                i, o = v.path_inlet[p.path_index], v.path_outlet[p.path_index]
+                self.inlet_box.setCurrentIndex(max(self.inlet_box.findData(i), 0))
+                self._fill_outlets(i)
+                self.outlet_box.setCurrentIndex(max(self.outlet_box.findData(o), 0))
                 self.slider.setRange(0, int(p.path.length * TICKS_PER_MM))
-                self.slider.setValue(int(round((p.s_start + p.s_end) / 2 * TICKS_PER_MM)))
-                self.summary.setText(self.describe(p))
+                self.slider.setValue(int(round(p.s_end * TICKS_PER_MM)))
+                self.summary.setText(p.blocked or self.describe(p))
             else:
                 self.summary.setText(self.error_text())
         finally:
@@ -272,7 +315,7 @@ class DeployGroup(Group):
 class StentTab(Tab):
     def __init__(self, window):
         self.window_ = window
-        self.centre: float | None = None
+        self.far_end: float | None = None
         self.device_choice: tuple[float | None, float | None] = (None, None)
         self.device = DeviceGroup(window, self)
         self.placement = PlacementGroup(window, self)
@@ -284,13 +327,14 @@ class StentTab(Tab):
         if s.vessel is None or w.busy:
             return
         d, L = self.device_choice
-        s.plan(path_index=self.placement.path_index(), centre_s=self.centre, diameter=d, length=L)
+        far = self.far_end if self.far_end is not None else (s.placement.s_end if s.placement else None)
+        s.plan(path_index=self.placement.path_index(), far_end_s=far, diameter=d, length=L)
         w.viewer.show_plan(s.placement)
         show_plan_messages(w, s.placement)
         w.refresh()
 
     def reset_plan_controls(self) -> None:
         """A new aneurysm point: back to automatic position and size."""
-        self.centre, self.device_choice = None, (None, None)
+        self.far_end, self.device_choice = None, (None, None)
         self.device.diameter_box.setCurrentIndex(0)
         self.device.length_box.setCurrentIndex(0)

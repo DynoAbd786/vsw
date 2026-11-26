@@ -47,3 +47,17 @@ def test_new_point_after_deploy_clears_results(qtbot, prepared_hybrid):
     assert w.results_tab.rows() == [] and dict(w.properties.sections()["Deployment"])["checks"] == "—"
     assert any("Cleared the deployment" in l for l in w.console_dock.lines()) or \
         any("Cleared" in l and "deployment" in l for l in w.console_dock.lines())
+
+
+
+@pytest.mark.vmtk
+def test_findings_table_kinds_and_na(qtbot, prepared_hybrid):
+    w, fv = prepared_hybrid
+    w.stent_tab.deploy.deploy()                                  # the default plan: no aneurysm marked
+    qtbot.waitUntil(lambda: not w.busy and w.session.deployment is not None, timeout=90000)
+    t = w.results_tab.checks.table
+    assert [t.horizontalHeaderItem(j).text() for j in range(t.columnCount())] == ["check", "kind", "result",
+                                                                                  "value", "limit"]
+    rows = {t.item(i, 0).text(): (t.item(i, 1).text(), t.item(i, 2).text()) for i in range(t.rowCount())}
+    assert rows["no_penetration"][0] == "tool fault" and rows["apposition"][0] == "finding"
+    assert rows["aneurysm_opening"][1] == "n/a"

@@ -15,8 +15,8 @@ class ChecksGroup(Group):
 
     def __init__(self, window):
         super().__init__("Checks", window)
-        self.table = QTableWidget(0, 4)
-        self.table.setHorizontalHeaderLabels(["check", "result", "value", "limit"])
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["check", "kind", "result", "value", "limit"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.table.verticalHeader().setVisible(False)
         self.table.setMinimumHeight(250)
@@ -30,7 +30,10 @@ class ChecksGroup(Group):
         checks = [] if dep is None else dep.checks
         self.table.setRowCount(len(checks))
         for i, c in enumerate(checks):
-            for j, text in enumerate((c.name, "n/a" if c.passed is None else "ok" if c.passed else "FAIL", f"{c.value:.4g}", f"{c.limit:.4g}")):
+            kind = "tool fault" if c.kind == "tool" else "finding"
+            result = ("n/a" if c.passed is None else "ok" if c.passed else
+                      "FAIL" if c.kind == "tool" else "over limit")
+            for j, text in enumerate((c.name, kind, result, f"{c.value:.4g}", f"{c.limit:.4g}")):
                 item = QTableWidgetItem(text)
                 item.setToolTip(c.detail)
                 self.table.setItem(i, j, item)
