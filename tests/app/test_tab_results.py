@@ -1,0 +1,49 @@
+import numpy as np
+import pytest
+
+from vsw.app.session import Action
+
+
+def _deploy(qtbot, w, fv):
+    w.vessel_tab.aneurysm.pick(np.array([0, 7.0, 0]))
+    w.stent_tab.deploy.deploy()
+    qtbot.waitUntil(lambda: not w.busy and w.session.deployment is not None, timeout=90000)
+    fv.finish_replay()
+
+
+def test_simulation_tab_is_a_placeholder(qtbot, hybrid):
+    w, _ = hybrid
+    assert "fluid.stl" in w.simulation_tab.text() and "Not available yet" in w.simulation_tab.text()
+
+
+def test_properties_start_empty(qtbot, hybrid):
+    w, _ = hybrid
+    sec = w.properties.sections()
+    assert set(sec) == {"Vessel", "Device", "Deployment"}
+    assert all(v == "—" for rows in sec.values() for _, v in rows)
+
+
+@pytest.mark.vmtk
+def test_deploy_results_export(qtbot, prepared_hybrid, tmp_path):
+    w, fv = prepared_hybrid
+    _deploy(qtbot, w, fv)
+    assert w.tabs.currentWidget() is w.results_tab
+    rows = w.results_tab.rows()
+    assert rows and all(ok for _, ok in rows)
+    assert "%" in w.results_tab.coverage_text()
+    sec = w.properties.sections()
+    assert dict(sec["Deployment"])["checks"] == "all pass" and "mm" in dict(sec["Device"])["rated size"]
+    w.results_tab.export(tmp_path / "runs")
+    qtbot.waitUntil(lambda: w.results_tab.last_run is not None and not w.busy, timeout=90000)
+    assert (w.results_tab.last_run / "fluid.stl").exists()
+    assert w.session.next_action() == Action.DONE and w.next_label.text() == "Done: results exported"
+
+
+@pytest.mark.vmtk
+def test_new_point_after_deploy_clears_results(qtbot, prepared_hybrid):
+    w, fv = prepared_hybrid
+    _deploy(qtbot, w, fv)
+    w.vessel_tab.aneurysm.pick(np.array([0, 6.9, 0.3]))
+    assert w.results_tab.rows() == [] and dict(w.properties.sections()["Deployment"])["checks"] == "—"
+    assert any("Cleared the deployment" in l for l in w.console_dock.lines()) or \
+        any("Cleared" in l and "deployment" in l for l in w.console_dock.lines())

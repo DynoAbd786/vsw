@@ -100,6 +100,17 @@ class HybridWindow(QMainWindow):
         from vsw.app.tabs.display import DisplayTab
         self.display_tab = DisplayTab(self)
         self.set_tab("Display", self.display_tab)
+        from vsw.app.tabs.results import ResultsTab
+        from vsw.app.tabs.simulation import SimulationTab
+        self.results_tab = ResultsTab(self)
+        self.set_tab("Results", self.results_tab)
+        self.action_handlers[Action.EXPORT] = lambda: self.results_tab.export(
+            Path(self.results_tab.export_group.folder.text()))
+        self.simulation_tab = SimulationTab()
+        self.set_tab("Simulation", self.simulation_tab)
+        from vsw.app.properties import PropertiesView
+        self.properties = PropertiesView(session)
+        self.set_properties(self.properties)
 
         self.setAcceptDrops(True)
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.cancel_pick)
