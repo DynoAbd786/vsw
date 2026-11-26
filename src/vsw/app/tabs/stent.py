@@ -1,0 +1,187 @@
+"""Stent tab: Device, Placement, Deploy."""
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QComboBox, QFormLayout, QLabel, QPushButton, QSlider
+
+from vsw.app.session import Action
+from vsw.app.tabs import Group, Tab
+from vsw.device import RATED_DIAMETERS, RATED_LENGTHS, BraidedDevice
+
+TICKS_PER_MM = 10
+
+
+def device_line(dev: BraidedDevice) -> str:
+    return (f"{dev.n_wires} wires × {dev.wire_diameter * 1000:.0f} µm, braid angle {dev.braid_angle_deg:.0f}°, "
+            f"max wire strain {dev.max_wire_strain:.0%}")
+
+
+class DeviceGroup(Group):
+    action = Action.PLAN
+
+    def __init__(self, window, tab):
+        super().__init__("Device", window)
+        self.tab = tab
+        form = QFormLayout()
+        self.diameter_box = QComboBox()
+        self.length_box = QComboBox()
+        self.diameter_box.addItem("Auto", None)
+        for d in RATED_DIAMETERS:
+            self.diameter_box.addItem(f"{d:.2f} mm", d)
+        self.length_box.addItem("Auto", None)
+        for L in RATED_LENGTHS:
+            self.length_box.addItem(f"{L} mm", float(L))
+        form.addRow("Diameter", self.diameter_box)
+        form.addRow("Length", self.length_box)
+        self.layout_.addLayout(form)
+        self.params_label = QLabel(device_line(BraidedDevice(4.0, 10.0)))
+        self.params_label.setWordWrap(True)
+        self.layout_.addWidget(self.params_label)
+        self.diameter_box.activated.connect(self._boxes_changed)
+        self.length_box.activated.connect(self._boxes_changed)
+
+    def set_device(self, diameter: float | None, length: float | None) -> None:
+        self.diameter_box.setCurrentIndex(max(0, self.diameter_box.findData(diameter)))
+        self.length_box.setCurrentIndex(max(0, self.length_box.findData(length)))
+        self.tab.device_choice = (diameter, length)
+        self.tab.replan()
+
+    def _boxes_changed(self, _=None):
+        d, L = self.diameter_box.currentData(), self.length_box.currentData()
+        if (d is None) != (L is None):
+            self.reason_label.setText("Choose both a diameter and a length, or set both to Auto")
+            self.reason_label.setVisible(True)
+            return
+        self.set_device(d, L)
+
+    def update_view(self) -> None:
+        p = self.session.placement
+        if p is not None:
+            self.params_label.setText(device_line(p.device) + f"; chosen {p.device.diameter:.2f} × "
+                                                              f"{p.device.length:.0f} mm")
+
+
+class PlacementGroup(Group):
+    action = Action.PLAN
+
+    def __init__(self, window, tab):
+        super().__init__("Placement", window)
+        self.tab = tab
+        form = QFormLayout()
+        self.path_box = QComboBox()
+        self.slider = QSlider(Qt.Horizontal)
+        form.addRow("Path", self.path_box)
+        form.addRow("Position", self.slider)
+        self.layout_.addLayout(form)
+        self.summary = QLabel("")
+        self.summary.setWordWrap(True)
+        self.layout_.addWidget(self.summary)
+        self._syncing = False
+        self._paths_of = None
+        self.slider.sliderReleased.connect(lambda: self.set_centre(self.slider.value() / TICKS_PER_MM))
+        self.slider.valueChanged.connect(self._slider_moved)
+        self.path_box.activated.connect(self._path_changed)
+
+    def set_centre(self, s: float) -> None:
+        self.tab.centre = float(s)
+        self.tab.replan()
+
+    def error_text(self) -> str:
+        return self.session.plan_error or ""
+
+    def _slider_moved(self, value):
+        if not self._syncing and not self.slider.isSliderDown():
+            self.set_centre(value / TICKS_PER_MM)
+
+    def _path_changed(self, _):
+        self.tab.centre = None   # a position on another path means nothing here: start from automatic
+        self.tab.replan()
+
+    def path_index(self) -> int | None:
+        return self.path_box.currentIndex() if self.path_box.count() else None
+
+    def update_view(self) -> None:
+        s = self.session
+        self._syncing = True
+        try:
+            if s.vessel is not None and self._paths_of is not s.vessel:
+                self._paths_of = s.vessel
+                self.path_box.clear()
+                for i, p in enumerate(s.vessel.paths):
+                    self.path_box.addItem(f"path {i} ({p.length:.0f} mm)")
+            p = s.placement
+            if p is not None:
+                self.path_box.setCurrentIndex(p.path_index)
+                self.slider.setRange(0, int(p.path.length * TICKS_PER_MM))
+                self.slider.setValue(int(round((p.s_start + p.s_end) / 2 * TICKS_PER_MM)))
+                self.summary.setText(f"Deployed {p.s_end - p.s_start:.1f} mm long, from {p.s_start:.1f} to "
+                                     f"{p.s_end:.1f} mm along the path; neck {p.neck_span[0]:.1f}–{p.neck_span[1]:.1f} mm.")
+            else:
+                self.summary.setText(self.error_text())
+        finally:
+            self._syncing = False
+
+
+class DeployGroup(Group):
+    action = Action.DEPLOY
+
+    def __init__(self, window):
+        super().__init__("Deploy", window)
+        self.deploy_button = QPushButton("Deploy (Ctrl+D)")
+        self.deploy_button.clicked.connect(self.deploy)
+        self.replay_button = QPushButton("Replay expansion")
+        self.replay_button.clicked.connect(self.replay)
+        self.layout_.addWidget(self.deploy_button)
+        self.layout_.addWidget(self.replay_button)
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+        self.layout_.addWidget(self.status)
+
+    def deploy(self) -> None:
+        def done(dep):
+            self.viewer.play_expansion(dep.expansion.frames, on_finished=lambda: self.viewer.show_result(dep))
+            results = getattr(self.window_, "results_tab", None)
+            if results is not None:
+                self.window_.tabs.setCurrentWidget(results)
+
+        self.window_.start_job(self.session.deploy, done)
+
+    def replay(self) -> None:
+        dep = self.session.deployment
+        if dep is not None:
+            self.viewer.play_expansion(dep.expansion.frames, on_finished=lambda: self.viewer.show_result(dep))
+
+    def update_view(self) -> None:
+        dep = self.session.deployment
+        self.replay_button.setEnabled(dep is not None)
+        self.status.setText("" if dep is None else
+                            "All checks pass." if dep.passed else
+                            "Failing checks: " + ", ".join(c.name for c in dep.checks if not c.passed))
+
+
+class StentTab(Tab):
+    def __init__(self, window):
+        self.window_ = window
+        self.centre: float | None = None
+        self.device_choice: tuple[float | None, float | None] = (None, None)
+        self.device = DeviceGroup(window, self)
+        self.placement = PlacementGroup(window, self)
+        self.deploy = DeployGroup(window)
+        super().__init__([self.device, self.placement, self.deploy])
+
+    def replan(self) -> None:
+        s, w = self.window_.session, self.window_
+        if s.aneurysm_point is None or w.busy:
+            return
+        d, L = self.device_choice
+        s.plan(path_index=self.placement.path_index(), centre_s=self.centre, diameter=d, length=L)
+        w.viewer.show_plan(s.placement)
+        if s.plan_error:
+            w.banner.show_message(s.plan_error, "warning")
+        else:
+            w.banner.clear()
+        w.refresh()
+
+    def reset_plan_controls(self) -> None:
+        """A new aneurysm point: back to automatic position and size."""
+        self.centre, self.device_choice = None, (None, None)
+        self.device.diameter_box.setCurrentIndex(0)
+        self.device.length_box.setCurrentIndex(0)

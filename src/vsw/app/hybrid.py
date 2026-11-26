@@ -93,6 +93,10 @@ class HybridWindow(QMainWindow):
         self.action_handlers[Action.OPEN] = self.vessel_tab.load.choose_file
         self.action_handlers[Action.FIND_CENTRELINES] = self.vessel_tab.ends.find_centrelines
         self.action_handlers[Action.PICK_ANEURYSM] = self.vessel_tab.aneurysm.start_pick
+        from vsw.app.tabs.stent import StentTab
+        self.stent_tab = StentTab(self)
+        self.set_tab("Stent", self.stent_tab)
+        self.action_handlers[Action.DEPLOY] = self.stent_tab.deploy.deploy
 
         self.setAcceptDrops(True)
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.cancel_pick)
