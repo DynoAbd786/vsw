@@ -57,7 +57,7 @@ class Viewer:
         cam.SetPosition(*(np.array(cam.GetPosition()) + shift))
         cam.SetFocalPoint(*point)
         size = float(np.linalg.norm(np.ptp(np.asarray(self._vessel.points), axis=0))) if self._vessel is not None else 30.0
-        self._put("focus", self._qi.add_mesh(pv.Sphere(radius=max(size / 200, 0.1), center=point), color="yellow",
+        self._put("focus", self._qi.add_mesh(pv.Sphere(radius=max(size / 800, 0.025), center=point), color="yellow",
                                              pickable=False))
         self._qi.renderer.ResetCameraClippingRange()
         self._qi.render()
