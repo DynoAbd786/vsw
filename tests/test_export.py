@@ -140,3 +140,18 @@ def test_deployment_writes_fluid_patches(straight_vessel, tmp_path):
     info = json.loads((tmp_path / "fluid_patches.json").read_text())
     expect = {f"{r}_{k}" for k, r in enumerate(straight_vessel.roles)} | {"wall", "stent"}
     assert set(info) == expect
+
+
+def test_patches_survive_stray_line_cells_in_the_capped_surface(braid_in_tube, tmp_path):
+    # batch regression: real meshes carry a few line cells next to the triangles; the cap labels were taken
+    # for every cell but the triangles only from the polygons (manifold3d: FaceIDWrongLength)
+    dev, b, _ = braid_in_tube
+    vessel, ends, cap_end, roles = _tagged_tube()
+    tris = vessel.faces
+    ids = np.asarray(vessel.cell_data["CellEntityIds"])
+    with_lines = pv.PolyData(vessel.points, faces=tris, lines=np.array([2, 0, 1, 2, 1, 2]))
+    with_lines.cell_data["CellEntityIds"] = np.r_[[1, 1], ids].astype(np.int32)        # lines come first
+    assert with_lines.n_lines == 2
+    fluid = fluid_solid(with_lines, b, dev, cap_end=cap_end, roles=roles)
+    info = _patch_info(tmp_path, fluid, ends)
+    assert {"wall", "stent", "inlet_0", "outlet_1"} <= set(info)

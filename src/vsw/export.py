@@ -86,9 +86,12 @@ def fluid_solid(capped: pv.PolyData, braid: Braid, device: BraidedDevice, cap_en
     field_data `patch_names`: wall, stent, and one `<role>_<end>` per cap (from `cap_end`, the capper's
     CellEntityIds -> open-end index, and the ends' `roles`). Caps not in `cap_end` count as wall."""
     tri = capped.triangulate().clean()
-    ids = (np.asarray(tri.cell_data["CellEntityIds"]).astype(np.uint32) if "CellEntityIds" in tri.cell_data
-           else np.full(tri.n_cells, WALL_FACE, np.uint32))
-    vessel = _manifold(np.asarray(tri.points), tri.faces.reshape(-1, 4)[:, 1:], "the capped vessel", ids)
+    faces = tri.faces.reshape(-1, 4)[:, 1:]
+    # cell data runs over verts, lines, then polys: the labels of the triangles are the last len(faces)
+    # (real meshes carry stray line cells; labelling them shifted every id: FaceIDWrongLength)
+    ids = (np.asarray(tri.cell_data["CellEntityIds"])[tri.n_cells - len(faces):].astype(np.uint32)
+           if "CellEntityIds" in tri.cell_data else np.full(len(faces), WALL_FACE, np.uint32))
+    vessel = _manifold(np.asarray(tri.points), faces, "the capped vessel", ids)
     wires = [_manifold(*_tube_arrays(w, device.wire_radius, 8), f"wire {i}",
                        np.full(len(_tube_arrays(w, device.wire_radius, 8)[1]), STENT_FACE))
              for i, w in enumerate(braid.wires)]
