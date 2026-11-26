@@ -21,7 +21,7 @@ class ChecksGroup(Group):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.table.verticalHeader().setVisible(False)
         self.table.setMinimumHeight(250)
-        self.layout_.addWidget(self.table)
+        self.layout_.addWidget(self.table, 1)   # the table takes the group's spare height
         self.summary = QLabel("")
         self.summary.setWordWrap(True)
         self.layout_.addWidget(self.summary)
@@ -31,7 +31,7 @@ class ChecksGroup(Group):
         checks = [] if dep is None else dep.checks
         self.table.setRowCount(len(checks))
         for i, c in enumerate(checks):
-            kind = "tool fault" if c.kind == "tool" else "finding"
+            kind = "tool check" if c.kind == "tool" else "finding"
             result = ("n/a" if c.passed is None else "ok" if c.passed else
                       "FAIL" if c.kind == "tool" else "over limit")
             colour = (QColor("#d64545") if c.passed is False and c.kind == "tool" else
@@ -48,9 +48,8 @@ class ChecksGroup(Group):
             cov = "n/a" if dep.coverage is None else f"{dep.coverage:.1%}"
             parts = [f"Metal coverage over the aneurysm opening: {cov}."]
             if dep.openings_covered:
-                parts.append("Openings covered: " + ", ".join(
-                    f"{o['label']} {o['coverage']:.1%}" if o["coverage"] is not None else o["label"]
-                    for o in dep.openings_covered) + ".")
+                parts.append("Openings covered: " + "; ".join(
+                    f"{o['label']} {o['area']:.1f} mm² ({o['coverage']:.0%} wire)" for o in dep.openings_covered) + ".")
             if dep.placement.warnings:
                 parts.append("Plan warnings: " + "; ".join(w.message for w in dep.placement.warnings) + ".")
             parts.append(f"Time: {sum(dep.timings.values()):.1f} s.")
@@ -109,7 +108,7 @@ class ResultsTab(Tab):
         self.window_ = window
         self.checks = ChecksGroup(window)
         self.export_group = ExportGroup(window)
-        super().__init__([self.checks, self.export_group])
+        super().__init__([self.checks, self.export_group], stretch=self.checks)
 
     def rows(self) -> list[tuple[str, bool]]:
         dep = self.window_.session.deployment

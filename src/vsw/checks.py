@@ -161,12 +161,17 @@ def _dense_wires(braid: Braid, step: float = 0.005) -> np.ndarray:
     return np.concatenate(out)
 
 
-def _coverage(braid: Braid, points: np.ndarray, cells: np.ndarray, device: BraidedDevice, sample: float = 0.01):
-    """Fraction of the expanded-envelope surface over `cells` (a (n_u, n_v) mask) covered by wire."""
+MIN_OPENING_AREA = 0.2   # mm²: smaller open patches (a cell or two, often at the stent ends) are not reported
+
+
+def _coverage(braid: Braid, points: np.ndarray, cells: np.ndarray, device: BraidedDevice, sample: float = 0.01,
+              with_area: bool = False):
+    """Fraction of the expanded-envelope surface over `cells` (a (n_u, n_v) mask) covered by wire (and, with
+    `with_area`, that surface's area in mm²)."""
     n_u, n_v, _ = points.shape
     ii, jj = np.nonzero(cells[:-1])
     if len(ii) == 0:
-        return None
+        return (None, 0.0) if with_area else None
     p00 = points[ii, jj]
     du = points[ii + 1, jj] - p00
     dv = points[ii, (jj + 1) % n_v] - p00
@@ -179,7 +184,8 @@ def _coverage(braid: Braid, points: np.ndarray, cells: np.ndarray, device: Braid
     weight = np.repeat(np.linalg.norm(np.cross(du, dv), axis=1) / (ku * kv), ku * kv)
     d, _ = cKDTree(_dense_wires(braid)).query(samples.reshape(-1, 3), distance_upper_bound=device.wire_radius)
     covered = d < device.wire_radius
-    return float((weight * covered).sum() / weight.sum())
+    fraction = float((weight * covered).sum() / weight.sum())
+    return (fraction, float(weight.sum())) if with_area else fraction
 
 
 def metal_coverage(braid: Braid, points: np.ndarray, labels: np.ndarray, device: BraidedDevice,
@@ -190,7 +196,8 @@ def metal_coverage(braid: Braid, points: np.ndarray, labels: np.ndarray, device:
 
 def opening_coverage(braid: Braid, points: np.ndarray, labels: np.ndarray, device: BraidedDevice) -> list[dict]:
     """Every opening the stent crosses (connected opening cells, wrapping around the stent), upstream first:
-    its label (aneurysm or branch) and the fraction of it covered by wire."""
+    its label (aneurysm or branch), area (mm²) and the fraction of it covered by wire. Patches smaller than
+    MIN_OPENING_AREA are left out."""
     from scipy.ndimage import label as connected
     lab, n = connected(labels != WALL)
     n_v = labels.shape[1]
@@ -209,5 +216,8 @@ def opening_coverage(braid: Braid, points: np.ndarray, labels: np.ndarray, devic
     for k in sorted((k for k in np.unique(lab) if k), key=lambda k: np.nonzero(lab == k)[0].mean()):
         cells = lab == k
         name = "aneurysm" if (labels[cells] == ANEURYSM_OPENING).any() else "branch"
-        out.append({"label": name, "index": len(out), "coverage": _coverage(braid, points, cells, device)})
+        fraction, area = _coverage(braid, points, cells, device, with_area=True)
+        if area < MIN_OPENING_AREA:
+            continue
+        out.append({"label": name, "index": len(out), "area": area, "coverage": fraction})
     return out

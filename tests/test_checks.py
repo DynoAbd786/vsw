@@ -165,3 +165,16 @@ def test_opening_coverage_per_opening(cyl_base):
     cov = opening_coverage(b, pts, labels, dev)
     assert [c["label"] for c in cov] == ["aneurysm", "branch"]
     assert all(0.2 < c["coverage"] < 0.45 for c in cov)
+
+
+def test_tiny_openings_are_not_listed(cyl_base):
+    # a speck of one or two open cells (common near the stent ends) is not an opening worth reporting
+    from vsw.checks import MIN_OPENING_AREA, opening_coverage
+    b, _, dev, _, pts, _ = cyl_base
+    u = np.linspace(0, 30, pts.shape[0])
+    labels = np.broadcast_to(np.where((u >= 7) & (u <= 12), ANEURYSM_OPENING, WALL)[:, None],
+                             pts.shape[:2]).astype(np.int8).copy()
+    labels[300, 10] = 2                                                  # one stray branch cell
+    cov = opening_coverage(b, pts, labels, dev)
+    assert [c["label"] for c in cov] == ["aneurysm"]
+    assert cov[0]["area"] > MIN_OPENING_AREA and cov[0]["area"] == pytest.approx(2 * np.pi * 1.985 * 5, rel=0.05)

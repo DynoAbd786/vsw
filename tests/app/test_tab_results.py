@@ -59,7 +59,7 @@ def test_findings_table_kinds_and_na(qtbot, prepared_hybrid):
     assert [t.horizontalHeaderItem(j).text() for j in range(t.columnCount())] == ["check", "kind", "result",
                                                                                   "value", "limit"]
     rows = {t.item(i, 0).text(): (t.item(i, 1).text(), t.item(i, 2).text()) for i in range(t.rowCount())}
-    assert rows["no_penetration"][0] == "tool fault" and rows["apposition"][0] == "finding"
+    assert rows["no_penetration"][0] == "tool check" and rows["apposition"][0] == "finding"
     assert rows["aneurysm_opening"][1] == "n/a"
 
 
@@ -75,3 +75,16 @@ def test_results_list_openings_and_warnings(qtbot, prepared_hybrid):
     w.stent_tab.deploy.deploy()
     qtbot.waitUntil(lambda: not w.busy and w.session.deployment is not None, timeout=90000)
     assert "Plan warnings:" in w.results_tab.checks.summary.text()
+
+
+
+def test_checks_table_fills_the_height(qtbot, hybrid):
+    # full screen: the table stayed small and the spare height went under the groups
+    w, _ = hybrid
+    w.resize(1400, 1400)
+    w.show()
+    w.tabs.setCurrentWidget(w.results_tab)
+    qtbot.waitUntil(lambda: w.results_tab.checks.table.height() > 0, timeout=2000)
+    qtbot.wait(100)
+    tab_h = w.results_tab.height()
+    assert w.results_tab.checks.table.height() > 0.5 * tab_h

@@ -18,7 +18,7 @@ class Group(QGroupBox):
         self.body = QWidget()
         self.layout_ = QVBoxLayout(self.body)
         self.layout_.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(self.body)
+        outer.addWidget(self.body, 1)
 
     @property
     def session(self):
@@ -40,12 +40,15 @@ class Group(QGroupBox):
 
 
 class Tab(QWidget):
-    def __init__(self, groups: list[Group]):
+    def __init__(self, groups: list[Group], stretch: Group | None = None):
+        """`stretch`: the group that takes the spare height (a table that should fill a tall window);
+        otherwise the spare height goes under the groups."""
         super().__init__()
         col = QVBoxLayout(self)
         for g in groups:
-            col.addWidget(g)
-        col.addStretch(1)
+            col.addWidget(g, 1 if g is stretch else 0)
+        if stretch is None:
+            col.addStretch(1)
         self.groups = groups
 
     def refresh(self) -> None:
