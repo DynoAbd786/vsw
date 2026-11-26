@@ -75,3 +75,68 @@ def test_tube_survives_a_zero_length_segment():
     c = np.r_[c, c[-1:]]
     t = wire_tube(c, 0.015)
     assert np.isfinite(t.points).all() and t.n_open_edges == 0
+
+
+# ---- CFD-ready fluid patches ----------------------------------------------------------------------------
+
+def _tagged_tube():
+    """The fixture's capped cylinder with VMTK-style CellEntityIds: 1 wall, 2 the z=-20 cap, 3 the z=+20 cap."""
+    from vsw.vessel import OpenEnd
+    vessel = pv.Cylinder(direction=(0, 0, 1), radius=2.0, height=40, resolution=128).triangulate()
+    z = vessel.cell_centers().points[:, 2]
+    vessel.cell_data["CellEntityIds"] = np.where(z < -19.99, 2, np.where(z > 19.99, 3, 1)).astype(np.int32)
+    ends = [OpenEnd(np.array([0, 0, -20.0]), 2.0), OpenEnd(np.array([0, 0, 20.0]), 2.0)]
+    return vessel, ends, {2: 0, 3: 1}, ["inlet", "outlet"]
+
+
+def _patch_info(tmp_path, fluid, ends):
+    import json
+    from vsw.export import write_fluid
+    info = write_fluid(tmp_path, fluid, ends)
+    assert info == json.loads((tmp_path / "fluid_patches.json").read_text())
+    return info
+
+
+def test_fluid_patches_on_a_stented_tube(braid_in_tube, tmp_path):
+    dev, b, _ = braid_in_tube
+    vessel, ends, cap_end, roles = _tagged_tube()
+    fluid = fluid_solid(vessel, b, dev, cap_end=cap_end, roles=roles)
+    info = _patch_info(tmp_path, fluid, ends)
+    names = {k for k in info if k != "warning"}
+    assert names == {"wall", "stent", "inlet_0", "outlet_1"}
+    for cap, z, sign in (("inlet_0", -20.0, -1), ("outlet_1", 20.0, 1)):
+        m = pv.read(tmp_path / "fluid" / f"{cap}.stl")
+        assert np.ptp(m.points[:, 2]) < 0.05 and m.points[:, 2].mean() == pytest.approx(z, abs=0.05)
+        assert info[cap]["normal"][2] == pytest.approx(sign, abs=0.01)          # points out of the domain
+        assert info[cap]["radius"] == pytest.approx(2.0) and info[cap]["centre"][2] == pytest.approx(z, abs=0.05)
+    assert sum(info[n]["triangles"] for n in names) == fluid.n_cells
+    text = (tmp_path / "fluid.stl").read_text()
+    assert text.count("endsolid") == 4 and "solid stent" in text and "solid inlet_0" in text
+
+
+def test_patches_cover_every_triangle_when_the_stent_reaches_a_cap(braid_in_tube, tmp_path):
+    dev, b, _ = braid_in_tube
+    vessel, ends, cap_end, roles = _tagged_tube()
+    fluid = fluid_solid(vessel, shift_z(b, 10.0), dev, cap_end=cap_end, roles=roles)   # wire ends at z=20
+    info = _patch_info(tmp_path, fluid, ends)
+    assert sum(v["triangles"] for k, v in info.items() if k != "warning") == fluid.n_cells
+    assert {"wall", "stent", "inlet_0", "outlet_1"} <= set(info)
+
+
+def test_surface_without_open_ends_exports_wall_and_stent_with_a_warning(braid_in_tube, tmp_path):
+    dev, b, vessel = braid_in_tube                         # no CellEntityIds, no ends: caps are just wall
+    fluid = fluid_solid(vessel, b, dev)
+    info = _patch_info(tmp_path, fluid, [])
+    assert set(info) == {"wall", "stent", "warning"} and "open ends" in info["warning"]
+
+
+@pytest.mark.vmtk
+def test_deployment_writes_fluid_patches(straight_vessel, tmp_path):
+    import json
+    from helpers import fixed_placement
+    from vsw.pipeline import deploy_placement, write_outputs
+    dep = deploy_placement(straight_vessel, fixed_placement(straight_vessel, BraidedDevice(4.5, 20.0), 15, 45))
+    write_outputs(tmp_path, straight_vessel, dep)
+    info = json.loads((tmp_path / "fluid_patches.json").read_text())
+    expect = {f"{r}_{k}" for k, r in enumerate(straight_vessel.roles)} | {"wall", "stent"}
+    assert set(info) == expect

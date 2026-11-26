@@ -65,20 +65,33 @@ def write_combined(path: Path, vessel_surface: pv.PolyData, stent: pv.PolyData) 
     mb.save(str(path))
 
 
-def _manifold(pts: np.ndarray, tris: np.ndarray, what: str) -> m3d.Manifold:
+def _manifold(pts: np.ndarray, tris: np.ndarray, what: str, face_id: np.ndarray | None = None) -> m3d.Manifold:
+    """`face_id` tags each triangle; manifold3d carries the tags through booleans (used for the CFD patches)."""
+    fid = None if face_id is None else np.ascontiguousarray(face_id, np.uint32)
     for t in (tris, tris[:, ::-1]):
         m = m3d.Manifold(m3d.Mesh(vert_properties=np.ascontiguousarray(pts, np.float32),
-                                  tri_verts=np.ascontiguousarray(t, np.uint32)))
+                                  tri_verts=np.ascontiguousarray(t, np.uint32), face_id=fid))
         if m.status() == m3d.Error.NoError and m.volume() > 0:
             return m
     raise FluidError(f"{what} is not a closed manifold mesh (manifold3d status {m.status()})")
 
 
-def fluid_solid(capped: pv.PolyData, braid: Braid, device: BraidedDevice) -> pv.PolyData:
-    """Vessel interior minus the union of the wires."""
+STENT_FACE = 0     # face id of every wire triangle; the vessel's carry VMTK's CellEntityIds (1 = wall)
+WALL_FACE = 1
+
+
+def fluid_solid(capped: pv.PolyData, braid: Braid, device: BraidedDevice, cap_end: dict[int, int] | None = None,
+                roles: list[str] | None = None) -> pv.PolyData:
+    """Vessel interior minus the union of the wires, labelled for CFD: cell data `patch_id` indexes
+    field_data `patch_names`: wall, stent, and one `<role>_<end>` per cap (from `cap_end`, the capper's
+    CellEntityIds -> open-end index, and the ends' `roles`). Caps not in `cap_end` count as wall."""
     tri = capped.triangulate().clean()
-    vessel = _manifold(np.asarray(tri.points), tri.faces.reshape(-1, 4)[:, 1:], "the capped vessel")
-    wires = [_manifold(*_tube_arrays(w, device.wire_radius, 8), f"wire {i}") for i, w in enumerate(braid.wires)]
+    ids = (np.asarray(tri.cell_data["CellEntityIds"]).astype(np.uint32) if "CellEntityIds" in tri.cell_data
+           else np.full(tri.n_cells, WALL_FACE, np.uint32))
+    vessel = _manifold(np.asarray(tri.points), tri.faces.reshape(-1, 4)[:, 1:], "the capped vessel", ids)
+    wires = [_manifold(*_tube_arrays(w, device.wire_radius, 8), f"wire {i}",
+                       np.full(len(_tube_arrays(w, device.wire_radius, 8)[1]), STENT_FACE))
+             for i, w in enumerate(braid.wires)]
     fluid = vessel - m3d.Manifold.batch_boolean(wires, m3d.OpType.Add)
     if fluid.status() != m3d.Error.NoError or fluid.is_empty():
         raise FluidError(f"the boolean subtraction failed (manifold3d status {fluid.status()})")
@@ -94,6 +107,15 @@ def fluid_solid(capped: pv.PolyData, braid: Braid, device: BraidedDevice) -> pv.
     mo = fluid.to_mesh()
     out = pv.PolyData.from_regular_faces(np.asarray(mo.vert_properties)[:, :3].astype(float),
                                          np.asarray(mo.tri_verts))
+    face = np.asarray(mo.face_id)
+    caps = sorted(cap_end.items(), key=lambda kv: kv[1]) if cap_end and roles else []
+    names = ["wall", "stent"] + [f"{roles[end]}_{end}" for _, end in caps]
+    patch = np.zeros(len(face), np.int32)                      # anything unlabelled is wall
+    patch[face == STENT_FACE] = 1
+    for k, (cap_id, _) in enumerate(caps):
+        patch[face == cap_id] = 2 + k
+    out.cell_data["patch_id"] = patch
+    out.field_data["patch_names"] = np.array(names)
     out.field_data["dropped_pocket_volume"] = np.array([dropped])
     out.field_data["dropped_pockets"] = np.array([len(pockets)])
     return out
@@ -110,3 +132,47 @@ def mesh_report(mesh: pv.PolyData) -> dict:
     shells = np.bincount(np.asarray(conn.cell_data["RegionId"]), weights=six_v) / 6.0
     return {"open_edges": int(mesh.n_open_edges), "manifold": bool(mesh.is_manifold),
             "bodies": int((shells > 0).sum()), "volume": float(shells.sum())}
+
+
+NO_ENDS_WARNING = "the surface has no open ends; CFD needs open inlets and outlets"
+
+
+def write_fluid(run_dir: Path, fluid: pv.PolyData, ends) -> dict:
+    """The labelled fluid solid for CFD: fluid.stl (multi-solid ASCII, one solid per patch, as OpenFOAM's
+    snappyHexMesh reads it), fluid/<patch>.stl, and fluid_patches.json with each patch's triangles and area
+    and, for caps, centre, outward normal and radius. Returns what it wrote to the JSON."""
+    import json
+    run_dir = Path(run_dir)
+    (run_dir / "fluid").mkdir(parents=True, exist_ok=True)
+    names = [str(n) for n in fluid.field_data["patch_names"]]
+    pid = np.asarray(fluid.cell_data["patch_id"])
+    pts = np.asarray(fluid.points)
+    tris = fluid.faces.reshape(-1, 4)[:, 1:]
+    cross = np.cross(pts[tris[:, 1]] - pts[tris[:, 0]], pts[tris[:, 2]] - pts[tris[:, 0]])
+    area = 0.5 * np.linalg.norm(cross, axis=1)
+    unit = cross / np.maximum(np.linalg.norm(cross, axis=1), 1e-30)[:, None]
+    info: dict = {}
+    with open(run_dir / "fluid.stl", "w") as fh:
+        for k, name in enumerate(names):
+            sel = np.nonzero(pid == k)[0]
+            entry = {"triangles": int(len(sel)), "area": float(area[sel].sum())}
+            if name.split("_")[0] in ("inlet", "outlet") and len(sel):
+                c = (pts[tris[sel]].mean(axis=1) * area[sel, None]).sum(0) / area[sel].sum()
+                n = (cross[sel]).sum(0)
+                end = int(name.split("_")[1])
+                entry.update(centre=c.tolist(), normal=(n / np.linalg.norm(n)).tolist(),
+                             radius=float(ends[end].radius) if end < len(ends) else None)
+            info[name] = entry
+            fh.write(f"solid {name}\n")
+            for t, nrm in zip(tris[sel], unit[sel]):
+                fh.write(f" facet normal {nrm[0]:.6e} {nrm[1]:.6e} {nrm[2]:.6e}\n  outer loop\n")
+                for v in pts[t]:
+                    fh.write(f"   vertex {v[0]:.6e} {v[1]:.6e} {v[2]:.6e}\n")
+                fh.write("  endloop\n endfacet\n")
+            fh.write(f"endsolid {name}\n")
+            if len(sel):
+                fluid.extract_cells(sel).extract_surface(algorithm="dataset_surface").save(run_dir / "fluid" / f"{name}.stl")
+    if not any(n.split("_")[0] in ("inlet", "outlet") for n in names):
+        info["warning"] = NO_ENDS_WARNING
+    (run_dir / "fluid_patches.json").write_text(json.dumps(info, indent=2))
+    return info

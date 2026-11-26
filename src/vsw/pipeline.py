@@ -17,7 +17,7 @@ from vsw.checks import (check_aneurysm_opening, check_end_squeeze, opening_cover
                         check_wire_lengths, metal_coverage)
 from vsw.deploy import ANEURYSM_OPENING, BRANCH_OPENING, bridge_openings, classify_openings, expand, make_envelope
 from vsw.device import BraidedDevice
-from vsw.export import FluidError, fluid_solid, stent_mesh, write_combined
+from vsw.export import FluidError, fluid_solid, stent_mesh, write_combined, write_fluid
 from vsw.field import WallField
 from vsw.placement import _centred, default_path, place, suggest
 from vsw.vessel import load_surface, prepare_vessel
@@ -196,7 +196,7 @@ def deploy_placement(vessel, placement) -> Deployment:
     stent = stent_mesh(braid, dev)
     fluid, fluid_error = None, None
     try:
-        fluid = fluid_solid(vessel.capped, braid, dev)
+        fluid = fluid_solid(vessel.capped, braid, dev, cap_end=vessel.cap_end, roles=vessel.roles)
     except FluidError as e:
         fluid_error = str(e)
     lap("export")
@@ -231,7 +231,7 @@ def write_outputs(run_dir: Path, vessel, dep: Deployment) -> None:
     np.savez_compressed(run_dir / "frames" / "envelope.npz", frames=dep.expansion.frames, state=dep.expansion.state)
     write_combined(run_dir / "combined.vtm", vessel.surface, dep.stent)
     if dep.fluid is not None:
-        dep.fluid.save(run_dir / "fluid.stl")
+        write_fluid(run_dir, dep.fluid, vessel.ends)
 
 
 def deploy_case(surface_path: Path, aneurysm_point: np.ndarray, out_root: Path, case_id: str | None = None,
