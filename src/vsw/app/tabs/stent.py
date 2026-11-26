@@ -1,10 +1,13 @@
 """Stent tab: Device, Placement, Deploy."""
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QComboBox, QFormLayout, QLabel, QPushButton, QSlider
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout, QHBoxLayout, QLabel, QPushButton, QSlider,
+                               QStyle, QToolButton)
 
+from vsw.app.replay import SPEEDS, ReplayPlayer, catheter_tip
 from vsw.app.session import Action
 from vsw.app.tabs import Group, Tab
 from vsw.device import RATED_DIAMETERS, RATED_LENGTHS, BraidedDevice
+from vsw.pipeline import replay_braids
 
 TICKS_PER_MM = 10
 LIVE_MS = 15   # coalesce slider moves: at most one live preview per this many ms (a re-plan takes ~40 ms)
@@ -152,36 +155,103 @@ class DeployGroup(Group):
         super().__init__("Deploy", window)
         self.deploy_button = QPushButton("Deploy (Ctrl+D)")
         self.deploy_button.clicked.connect(self.deploy)
-        self.replay_button = QPushButton("Replay expansion")
-        self.replay_button.clicked.connect(self.replay)
         self.layout_.addWidget(self.deploy_button)
-        self.layout_.addWidget(self.replay_button)
+
+        self.player = ReplayPlayer(self.viewer, self)
+        self.player.changed.connect(self._player_changed)
+        style = self.style()
+        buttons = QHBoxLayout()
+
+        def tool(icon, tip, slot):
+            b = QToolButton()
+            b.setIcon(style.standardIcon(icon))
+            b.setToolTip(tip)
+            b.clicked.connect(slot)
+            buttons.addWidget(b)
+            return b
+
+        self.first_button = tool(QStyle.SP_MediaSkipBackward, "First frame: everything in the catheter",
+                                 lambda: self.player.step(-self.player.n))
+        self.back_button = tool(QStyle.SP_MediaSeekBackward, "One frame back", lambda: self.player.step(-1))
+        self.play_button = tool(QStyle.SP_MediaPlay, "Play / pause the deployment", self.player.toggle)
+        self.forward_button = tool(QStyle.SP_MediaSeekForward, "One frame forward", lambda: self.player.step(1))
+        self.last_button = tool(QStyle.SP_MediaSkipForward, "Last frame: the deployed stent",
+                                lambda: self.player.step(self.player.n))
+        self.speed_box = QComboBox()
+        for sp in SPEEDS:
+            self.speed_box.addItem(f"{sp:g}×", sp)
+        self.speed_box.setCurrentIndex(SPEEDS.index(1.0))
+        self.speed_box.setToolTip("Replay speed")
+        self.speed_box.activated.connect(lambda _: self.player.set_speed(self.speed_box.currentData()))
+        buttons.addWidget(self.speed_box)
+        self.loop_box = QCheckBox("Loop")
+        self.loop_box.toggled.connect(self.player.set_loop)
+        buttons.addWidget(self.loop_box)
+        buttons.addStretch(1)
+        self.layout_.addLayout(buttons)
+        self.timeline = QSlider(Qt.Horizontal)
+        self.timeline.setToolTip("Drag to scrub through the deployment")
+        self.timeline.valueChanged.connect(self._timeline_moved)
+        self.layout_.addWidget(self.timeline)
+        self.frame_label = QLabel("")
+        self.layout_.addWidget(self.frame_label)
         self.status = QLabel("")
         self.status.setWordWrap(True)
         self.layout_.addWidget(self.status)
+        self._syncing = False
+        self._to_results = False   # after a deploy, go to Results once the replay reaches the deployed stent
+        self._player_changed()
 
     def deploy(self) -> None:
-        def done(dep):
-            self.viewer.play_expansion(dep.expansion.frames, on_finished=lambda: self._show_if_current(dep))
+        session = self.session
+
+        def job():
+            dep = session.deploy()
+            return dep, replay_braids(dep)      # numpy only: safe on the worker thread
+
+        def done(result):
+            dep, wires = result
+            self._to_results = True
+            self.player.load(dep, wires, is_current=lambda d: session.deployment is d)
+
+        self.window_.start_job(job, done)
+
+    def _timeline_moved(self, value: int) -> None:
+        if not self._syncing:
+            self.player.seek(value)
+
+    def _player_changed(self) -> None:
+        p = self.player
+        self._syncing = True
+        try:
+            self.timeline.setRange(0, max(p.n - 1, 0))
+            self.timeline.setValue(p.index)
+        finally:
+            self._syncing = False
+        self.play_button.setIcon(self.style().standardIcon(QStyle.SP_MediaPause if p.playing else QStyle.SP_MediaPlay))
+        for w in (self.first_button, self.back_button, self.play_button, self.forward_button, self.last_button,
+                  self.timeline, self.speed_box, self.loop_box):
+            w.setEnabled(p.n > 0)
+        if p.n == 0:
+            self.frame_label.setText("Deploy to watch the stent leave the catheter")
+        elif p.index == p.n - 1:
+            self.frame_label.setText(f"Frame {p.n} / {p.n}: deployed")
+        else:
+            self.frame_label.setText(f"Frame {p.index + 1} / {p.n}: catheter tip at "
+                                     f"{catheter_tip(p.dep, p.index):.1f} mm")
+        if self._to_results and p.n and p.index == p.n - 1:
+            self._to_results = False
             results = getattr(self.window_, "results_tab", None)
             if results is not None:
                 self.window_.tabs.setCurrentWidget(results)
 
-        self.window_.start_job(self.session.deploy, done)
-
-    def replay(self) -> None:
-        dep = self.session.deployment
-        if dep is not None:
-            self.viewer.play_expansion(dep.expansion.frames, on_finished=lambda: self._show_if_current(dep))
-
-    def _show_if_current(self, dep) -> None:
-        """A replay can end after the plan changed; never draw a deployment the session no longer has."""
-        if self.session.deployment is dep:
-            self.viewer.show_result(dep)
-
     def update_view(self) -> None:
         dep = self.session.deployment
-        self.replay_button.setEnabled(dep is not None)
+        if self.player.dep is not None and (self.player.dep is not dep or self.window_.busy):
+            if self.player.dep is not dep:
+                self.player.clear()        # the plan, point or vessel changed: that replay is gone
+            else:
+                self.player.pause()        # a job is starting: no drawing while it uses VTK
         self.status.setText("" if dep is None else
                             "All checks pass." if dep.passed else
                             "Failing checks: " + ", ".join(c.name for c in dep.checks if not c.passed))

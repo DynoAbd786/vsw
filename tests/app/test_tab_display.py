@@ -37,5 +37,5 @@ def test_hidden_layer_stays_hidden_for_new_results(qtbot, prepared_hybrid):
     w.vessel_tab.aneurysm.pick(np.array([0, 7.0, 0]))
     w.stent_tab.deploy.deploy()
     qtbot.waitUntil(lambda: not w.busy and w.session.deployment is not None, timeout=90000)
-    fv.finish_replay()
+    w.stent_tab.deploy.player.step(10_000)
     assert fv.layer_visible("stent") is False and not w.display_tab.boxes["stent"].isChecked()

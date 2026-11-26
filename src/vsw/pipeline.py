@@ -187,6 +187,14 @@ def deploy_placement(vessel, placement) -> Deployment:
                       timings=timings)
 
 
+def replay_braids(dep: Deployment) -> list[list[np.ndarray]]:
+    """The braid on every recorded expansion frame, laid like the final one (from the far end upstream), for
+    the replay. Wire that runs past the envelope's upstream end is still in the catheter and is left out.
+    About 15 ms a frame; the app computes this off the GUI thread."""
+    u, dev, anchor = dep.envelope.u, dep.placement.device, dep.placement.s_end
+    return [lay_braid(f.astype(float), u, dev, anchor, toward=-1, partial=True).wires for f in dep.expansion.frames]
+
+
 def write_outputs(run_dir: Path, vessel, dep: Deployment) -> None:
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)

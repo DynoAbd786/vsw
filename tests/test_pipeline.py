@@ -93,3 +93,21 @@ def test_braid_starts_at_the_planned_far_end(side_vessel):
     far = [p.path.project(w[0])[0] for w in dep.braid.wires]
     assert np.allclose(far, p.s_end, atol=0.15)    # 3 rings: the anchor snaps to a ring; jittered centreline
     assert dep.passed
+
+
+@pytest.mark.vmtk
+def test_replay_braids_follow_the_unsheathing(side_vessel):
+    from vsw.pipeline import deploy_placement, replay_braids
+    from vsw.placement import plan_placement
+    p = plan_placement(side_vessel, np.array([0, 7.0, 0]))
+    dep = deploy_placement(side_vessel, p)
+    frames = replay_braids(dep)
+    assert len(frames) == len(dep.expansion.frames)
+    assert all(len(f) == 48 for f in frames)
+    def radius(wires):
+        pts = np.concatenate(wires)
+        return np.hypot(pts[:, 0], pts[:, 1])                   # the side tube's axis is z
+    assert radius(frames[0]).max() < 0.35                        # all crimped at the start
+    assert radius(frames[-1]).max() > 1.9                        # open at the end
+    lengths = [np.linalg.norm(np.diff(w, axis=0), axis=1).sum() for w in frames[-1]]
+    assert np.allclose(lengths, p.device.wire_length, rtol=0.01)

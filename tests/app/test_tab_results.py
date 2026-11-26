@@ -8,7 +8,7 @@ def _deploy(qtbot, w, fv):
     w.vessel_tab.aneurysm.pick(np.array([0, 7.0, 0]))
     w.stent_tab.deploy.deploy()
     qtbot.waitUntil(lambda: not w.busy and w.session.deployment is not None, timeout=90000)
-    fv.finish_replay()
+    w.stent_tab.deploy.player.step(10_000)      # to the end of the replay: the deployed stent
 
 
 def test_simulation_tab_is_a_placeholder(qtbot, hybrid):

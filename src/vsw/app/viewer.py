@@ -4,7 +4,6 @@ from pathlib import Path
 import vsw.app  # noqa: F401  (chooses the Qt binding before pyvistaqt is imported)
 import numpy as np
 import pyvista as pv
-from PySide6.QtCore import QTimer
 
 VESSEL, STENT, OPENING = "#cfe0e3", "#e39a2d", "#d64545"
 CLICK_PX = 3   # a left press and release this close together is a click (sets the rotation centre), not a drag
@@ -19,7 +18,6 @@ class Viewer:
         self._actors: dict[str, object] = {}
         self._visible: dict[str, bool] = {}
         self._vessel = None
-        self._timer: QTimer | None = None
         # The original app's control: click a point on the vessel and the view rotates about it.
         self._picking = False
         self._press = None
@@ -96,23 +94,15 @@ class Viewer:
             self._qi.reset_camera(bounds=actor.GetBounds())
             self._qi.render()
 
-    def _stop_replay(self) -> None:
-        if self._timer is not None:
-            self._timer.stop()
-            self._timer = None
-
     def _drop(self, *names: str) -> None:
         for name in names:
-            if name == "envelope":   # the replay animates this layer: stop it with it
-                self._stop_replay()
             if name in self._actors:
                 self._qi.remove_actor(self._actors.pop(name), render=False)
             if name == "ends":   # add_point_labels also adds a "<name>-points" actor of its own
                 self._qi.remove_actor("ends-points", render=False)
 
     def show_vessel(self, surface) -> None:
-        self._stop_replay()
-        self._drop("ends", "centrelines", "aneurysm", "plan", "envelope", "stent", "focus")
+        self._drop("ends", "centrelines", "aneurysm", "plan", "replay", "catheter", "stent", "focus")
         self._vessel = surface
         self._put("vessel", self._qi.add_mesh(surface, color=VESSEL, opacity=0.35, smooth_shading=True,
                                               pickable=True))
@@ -145,8 +135,7 @@ class Viewer:
         self._qi.render()
 
     def show_plan(self, placement) -> None:
-        self._stop_replay()
-        self._drop("plan", "envelope", "stent")
+        self._drop("plan", "replay", "catheter", "stent")
         if placement is not None:
             from vsw.placement import opened_profile
             _, pts, r = opened_profile(placement, n=240)   # the size it will open to, not the rated cylinder
@@ -156,35 +145,28 @@ class Viewer:
             self._put("plan", self._qi.add_mesh(tube, color="tab:blue", opacity=0.3, pickable=False))
         self._qi.render()
 
-    def _envelope_mesh(self, frame: np.ndarray) -> pv.StructuredGrid:
-        closed = np.concatenate([frame, frame[:, :1]], axis=1)
-        return pv.StructuredGrid(closed[..., 0], closed[..., 1], closed[..., 2])
-
-    def play_expansion(self, frames: np.ndarray, interval_ms: int = 30, on_finished=None) -> None:
+    def show_replay_frame(self, wires, catheter) -> None:
+        """One replay frame: the wires as lines (fast to redraw) and the microcatheter up to its tip."""
         self._drop("plan", "stent")
-        if self._timer is not None:
-            self._timer.stop()
-        grid = self._envelope_mesh(frames[0])
-        self._put("envelope", self._qi.add_mesh(grid, color=STENT, opacity=0.6, pickable=False))
-        state = {"i": 0}
-
-        def step():
-            state["i"] += 1
-            if state["i"] >= len(frames):
-                self._timer.stop()
-                if on_finished is not None:
-                    on_finished()
-                return
-            closed = np.concatenate([frames[state["i"]], frames[state["i"]][:, :1]], axis=1)
-            grid.points = closed.transpose(1, 0, 2).reshape(-1, 3)   # StructuredGrid point order: rows fastest
-            self._qi.render()
-
-        self._timer = QTimer(self._qi)
-        self._timer.timeout.connect(step)
-        self._timer.start(interval_ms)
+        lines = pv.merge([pv.lines_from_points(np.asarray(w)) for w in wires if len(w) > 1]) if wires else None
+        if lines is not None and lines.n_points:
+            if "replay" in self._actors:
+                self._actors["replay"].mapper.dataset.copy_from(lines)
+            else:
+                self._put("replay", self._qi.add_mesh(lines, color=STENT, line_width=2, pickable=False))
+        if catheter is not None and len(catheter) > 1:
+            from vsw.app.replay import CATHETER_OUTER_R
+            tube = pv.lines_from_points(np.asarray(catheter)).tube(radius=CATHETER_OUTER_R, n_sides=24, capping=True)
+            if "catheter" in self._actors:
+                self._actors["catheter"].mapper.dataset.copy_from(tube)
+            else:
+                self._put("catheter", self._qi.add_mesh(tube, color="#8a8f99", opacity=0.55, pickable=False))
+        else:
+            self._drop("catheter")
+        self._qi.render()
 
     def show_result(self, dep) -> None:
-        self._drop("plan", "envelope")
+        self._drop("plan", "replay", "catheter")
         stent = dep.stent.copy()
         if self._vessel is not None:
             stent = stent.compute_implicit_distance(self._vessel)
@@ -202,8 +184,6 @@ class Viewer:
     def pause(self, paused: bool) -> None:
         """Stop all drawing while a worker thread uses VTK (VTK is not thread-safe: drawing during a deploy
         deadlocked the app). Resuming redraws once."""
-        if paused:
-            self._stop_replay()   # its timer would draw (and touch VTK) during the job
         self._qi.suppress_rendering = bool(paused)
         self._qi.setUpdatesEnabled(not paused)   # Qt paint events would call VTK's Render directly
         self._qi.setEnabled(not paused)          # no mouse interaction (which also renders)
@@ -237,5 +217,4 @@ class Viewer:
         self._qi.screenshot(str(path))
 
     def close(self) -> None:
-        self._stop_replay()
         self._qi.close()

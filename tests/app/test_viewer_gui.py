@@ -1,4 +1,5 @@
 import pytest
+import pyvista as pv
 
 from shapes import straight_tube
 
@@ -34,19 +35,25 @@ def test_end_markers_do_not_pile_up(qtbot):
     v.close()
 
 
-def test_replay_runs_to_the_end_then_shows_the_result(qtbot):
+def test_replay_frame_draws_wires_and_catheter_then_the_result_replaces_them(qtbot):
     import numpy as np
+    from types import SimpleNamespace
     from vsw.app.viewer import Viewer
     v = Viewer()
     qtbot.addWidget(v.widget())
     v.widget().show()
-    frames = np.stack([np.stack(np.broadcast_arrays(r * np.cos(np.linspace(0, 6.28, 8, endpoint=False))[None, :],
-                                                    r * np.sin(np.linspace(0, 6.28, 8, endpoint=False))[None, :],
-                                                    np.arange(5.0)[:, None]), axis=-1) for r in (0.5, 1.0, 1.5)])
-    finished = []
-    v.play_expansion(frames, interval_ms=10, on_finished=lambda: finished.append(1))
-    assert "envelope" in v.layers()
-    qtbot.waitUntil(lambda: finished == [1], timeout=2000)
+    v.show_vessel(straight_tube())
+    wires = [np.c_[np.cos(np.linspace(0, 6, 40)), np.sin(np.linspace(0, 6, 40)), np.linspace(0, 10, 40)]]
+    catheter = np.c_[np.zeros(5), np.zeros(5), np.linspace(-30, -5, 5)]
+    v.show_replay_frame(wires, catheter)
+    assert {"replay", "catheter"} <= v.layers()
+    v.show_replay_frame(wires[:1], catheter[:3])                 # next frame: same layers, new geometry
+    assert {"replay", "catheter"} <= v.layers()
+    v.show_result(SimpleNamespace(stent=pv.Sphere(radius=1.0)))
+    assert "stent" in v.layers() and not ({"replay", "catheter"} & v.layers())
+    v.show_replay_frame(wires, catheter)
+    v.show_plan(None)                                            # a new plan clears a replay frame
+    assert not ({"replay", "catheter"} & v.layers())
     v.close()
 
 
@@ -60,21 +67,6 @@ def test_viewer_applies_remembered_visibility(qtbot):
     assert v.layer_visible("vessel") is False and not v._actors["vessel"].GetVisibility()
     v.frame("vessel")
     v.set_opacity("vessel", 0.8)
-    v.close()
-
-
-def test_replay_stops_when_the_plan_changes(qtbot):
-    import numpy as np
-    from vsw.app.viewer import Viewer
-    v = Viewer()
-    qtbot.addWidget(v.widget())
-    v.widget().show()
-    frames = np.zeros((20, 3, 8, 3)) + np.arange(8)[None, None, :, None]
-    finished = []
-    v.play_expansion(frames, interval_ms=20, on_finished=lambda: finished.append(1))
-    v.show_plan(None)
-    qtbot.wait(800)
-    assert finished == [] and "envelope" not in v.layers()
     v.close()
 
 
