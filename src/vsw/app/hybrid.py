@@ -18,6 +18,10 @@ TOOLBAR = [(Action.OPEN, "Open", "Ctrl+O"), (Action.FIND_CENTRELINES, "Find cent
            (Action.PICK_ANEURYSM, "Pick aneurysm", None), (Action.DEPLOY, "Deploy", "Ctrl+D"),
            (Action.EXPORT, "Export", "Ctrl+E")]
 TABS = ["Vessel", "Stent", "Display", "Results", "Simulation"]
+# where each step of the toolbar is adjusted; the window shows it when the step is clicked or comes next
+STEP_TAB = {Action.OPEN: "Vessel", Action.FIND_CENTRELINES: "Vessel", Action.PICK_ANEURYSM: "Vessel",
+            Action.PLAN: "Stent", Action.DEPLOY: "Stent", Action.EXPORT: "Results", Action.DONE: "Results"}
+WORKFLOW_TABS = {"Vessel", "Stent", "Results"}   # browsing Display or Simulation is never interrupted
 EMPTY_HINT = "Drop a vessel file here or press Ctrl+O"
 MESH_SUFFIXES = {".vtp", ".stl", ".obj", ".vtk"}
 
@@ -35,6 +39,7 @@ class HybridWindow(QMainWindow):
         self.busy = self.closing = False
         self.last_error: str | None = None
         self.action_handlers: dict[Action, Callable[[], None]] = {}
+        self._last_next: Action | None = None
         self.setWindowTitle("vsw — virtual flow-diverter deployment")
         self.setCentralWidget(viewer.widget())
 
@@ -209,7 +214,13 @@ class HybridWindow(QMainWindow):
         self.handle_drop([Path(u.toLocalFile()) for u in event.mimeData().urls()])
 
     # --- guidance -----------------------------------------------------------------------------------
+    def show_step_tab(self, action: Action) -> None:
+        tab = self.tab_for.get(STEP_TAB.get(action, ""))
+        if tab is not None:
+            self.tabs.setCurrentWidget(tab)
+
     def run_action(self, action: Action) -> None:
+        self.show_step_tab(action)    # even a blocked step: its tab shows why
         handler = self.action_handlers.get(action)
         if handler is not None and self.actions[action].isEnabled():
             handler()
@@ -227,6 +238,12 @@ class HybridWindow(QMainWindow):
             qa.setProperty("next", action == nxt)
         self.next_label.setText(HINTS[nxt])
         self.busy_label.setText("working…" if self.busy else "")
+        if nxt != self._last_next:
+            self._last_next = nxt
+            current = self.tabs.tabText(self.tabs.currentIndex())
+            replay_pending = getattr(getattr(getattr(self, "stent_tab", None), "deploy", None), "_to_results", False)
+            if current in WORKFLOW_TABS and not replay_pending:   # after a deploy, Results follows the replay
+                self.show_step_tab(nxt)
         for widget in list(self.tab_for.values()) + [self.properties_dock.widget()]:
             if hasattr(widget, "refresh"):
                 widget.refresh()

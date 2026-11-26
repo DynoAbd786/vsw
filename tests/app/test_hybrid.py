@@ -95,3 +95,40 @@ def test_3d_view_paused_while_a_job_runs(qtbot, tmp_path):
     qtbot.waitUntil(lambda: not w.busy, timeout=5000)
     pauses = [c for c in w.viewer.calls if c[0] == "pause"]
     assert pauses[-1] == ("pause", (False,))
+
+
+def _tab(w):
+    return w.tabs.tabText(w.tabs.currentIndex())
+
+
+def _load(qtbot, w, tmp_path):
+    from shapes import side_aneurysm
+    src = tmp_path / "side.vtp"
+    side_aneurysm().save(src)
+    w.vessel_tab.load.open_path(src)
+    qtbot.waitUntil(lambda: w.session.next_action() == Action.FIND_CENTRELINES and not w.busy, timeout=20000)
+
+
+def test_toolbar_step_shows_its_tab(qtbot, tmp_path):
+    # the process at the top and the tab where it is adjusted go together
+    w = make(qtbot, tmp_path)
+    w.action_handlers[Action.OPEN] = lambda: None            # no file dialog in a test
+    for action, tab in [(Action.DEPLOY, "Stent"), (Action.EXPORT, "Results"), (Action.OPEN, "Vessel"),
+                        (Action.FIND_CENTRELINES, "Vessel"), (Action.PICK_ANEURYSM, "Vessel")]:
+        w.tabs.setCurrentWidget(w.display_tab)
+        w.run_action(action)                                  # blocked steps still show where they are done
+        assert _tab(w) == tab, action
+
+
+def test_tab_follows_the_next_step(qtbot, tmp_path):
+    w = make(qtbot, tmp_path)
+    w.tabs.setCurrentWidget(w.results_tab)
+    _load(qtbot, w, tmp_path)                                 # next: find the centrelines
+    assert _tab(w) == "Vessel"
+
+
+def test_tab_left_alone_while_browsing_display(qtbot, tmp_path):
+    w = make(qtbot, tmp_path)
+    w.tabs.setCurrentWidget(w.display_tab)
+    _load(qtbot, w, tmp_path)
+    assert _tab(w) == "Display"
