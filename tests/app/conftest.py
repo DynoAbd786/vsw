@@ -20,27 +20,6 @@ def pytest_runtest_setup(item):
 
 
 @pytest.fixture
-def prepared_window(qtbot, tmp_path):
-    """A window with side_aneurysm() loaded and its centrelines found through the panels."""
-    import numpy as np
-    from fake_viewer import FakeViewer
-    from shapes import side_aneurysm
-    from vsw.app.session import Session, Step
-    from vsw.app.window import MainWindow
-    src = tmp_path / "side.vtp"
-    side_aneurysm().save(src)
-    fv = FakeViewer()
-    w = MainWindow(Session(), fv)
-    qtbot.addWidget(w)
-    w.load_panel.open_path(src)
-    qtbot.waitUntil(lambda: w.step_enabled(Step.ENDS) and not w.busy, timeout=20000)
-    w.ends_panel.choose_inlet_near(np.array([0, 0, -18.0]))
-    w.ends_panel.find_centrelines()
-    qtbot.waitUntil(lambda: w.step_enabled(Step.ANEURYSM) and not w.busy, timeout=60000)
-    return w, fv
-
-
-@pytest.fixture
 def hybrid(qtbot, tmp_path):
     """A fresh HybridWindow with a FakeViewer and throwaway settings."""
     from PySide6.QtCore import QSettings

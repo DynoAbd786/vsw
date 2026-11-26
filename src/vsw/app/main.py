@@ -11,13 +11,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--open", help="vessel surface to load at start")
     args = parser.parse_args(argv)
     app = QApplication.instance() or QApplication(sys.argv[:1])
+    from vsw.app.hybrid import HybridWindow
     from vsw.app.session import Session
     from vsw.app.viewer import Viewer
-    from vsw.app.window import MainWindow
-    w = MainWindow(Session(), Viewer())
+    w = HybridWindow(Session(), Viewer())
     w.show()
-    if args.open and hasattr(w, "load_panel"):
-        w.load_panel.open_path(args.open)
+    if args.open:
+        w.handle_drop([args.open])
     return app.exec()
 
 
