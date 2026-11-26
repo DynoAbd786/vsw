@@ -24,34 +24,50 @@ def job_version(inputs: dict, params: dict) -> tuple[dict, dict]:
 
 
 def job_prepare(inputs: dict, params: dict) -> tuple[dict, dict]:
-    """Cap (optional) and compute centrelines from point-list seeds."""
+    """Cap (optional) and compute centrelines from point-list seeds: one vmtkCenterlines run per source
+    (inlet) to every target, appended, with cell data SourceIndex. The capper's CellEntityIds (1 = wall,
+    one id per cap) are kept on the capped surface."""
+    import vtk
     from vmtk import vmtkscripts
+    from vtk.util.numpy_support import numpy_to_vtk
+    import numpy as np
 
     surface = inputs["surface"]
     if surface.GetNumberOfPoints() == 0 or surface.GetNumberOfPolys() == 0:
         raise ValueError("surface is empty")
     if not params.get("targets"):
         raise ValueError("no target seed points")
+    sources = params.get("sources") or [params["source"]]
     capped = surface
     if params.get("cap", True):
         cap = vmtkscripts.vmtkSurfaceCapper()
         cap.Surface = surface
         cap.Method = "centerpoint"
         cap.Interactive = 0
+        cap.CellEntityIdsArrayName = "CellEntityIds"
+        cap.CellEntityIdOffset = 1
         cap.Execute()
         capped = cap.Surface
-    cl = vmtkscripts.vmtkCenterlines()
-    cl.Surface = capped
-    cl.SeedSelectorName = "pointlist"
-    cl.SourcePoints = [float(x) for x in params["source"]]
-    cl.TargetPoints = [float(x) for p in params["targets"] for x in p]
-    cl.AppendEndPoints = 1
-    cl.Resampling = 1
-    cl.ResamplingStepLength = float(params.get("step", 0.1))
-    cl.Execute()
-    centrelines = cl.Centerlines
-    if centrelines is None or centrelines.GetNumberOfCells() == 0:
-        raise RuntimeError("VMTK produced no centrelines")
+    append = vtk.vtkAppendPolyData()
+    for k, src in enumerate(sources):
+        cl = vmtkscripts.vmtkCenterlines()
+        cl.Surface = capped
+        cl.SeedSelectorName = "pointlist"
+        cl.SourcePoints = [float(x) for x in src]
+        cl.TargetPoints = [float(x) for p in params["targets"] for x in p]
+        cl.AppendEndPoints = 1
+        cl.Resampling = 1
+        cl.ResamplingStepLength = float(params.get("step", 0.1))
+        cl.Execute()
+        one = cl.Centerlines
+        if one is None or one.GetNumberOfCells() == 0:
+            raise RuntimeError(f"VMTK produced no centrelines from source {k}")
+        tag = numpy_to_vtk(np.full(one.GetNumberOfCells(), k, dtype=np.int32), deep=1)
+        tag.SetName("SourceIndex")
+        one.GetCellData().AddArray(tag)
+        append.AddInputData(one)
+    append.Update()
+    centrelines = append.GetOutput()
     _check_radii(capped, centrelines)
     return {"capped": capped, "centrelines": centrelines}, {"n_lines": centrelines.GetNumberOfCells()}
 

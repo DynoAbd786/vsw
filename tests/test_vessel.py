@@ -57,3 +57,43 @@ def test_aneurisk_0001_matches_reference(data_dir):
     assert len(v.ends) == 8 and len(v.paths) == 7
     d, _ = cKDTree(ref.points).query(v.centrelines.points)
     assert d.mean() < 0.1
+
+
+@pytest.mark.vmtk
+def test_two_inlets_give_a_path_per_inlet_and_outlet():
+    from shapes import h_vessel
+    from vsw.vessel import find_open_ends
+    s = h_vessel()
+    ends = find_open_ends(s)
+    assert len(ends) == 4
+    roles = ["inlet" if e.centre[2] < 0 else "outlet" for e in ends]
+    v = prepare_vessel(s, roles=roles)
+    assert v.roles == roles and len(v.paths) == 4
+    pairs = sorted(zip(v.path_inlet, v.path_outlet))
+    assert pairs == sorted((i, o) for i in range(4) if roles[i] == "inlet" for o in range(4) if roles[o] == "outlet")
+    for p, i in zip(v.paths, v.path_inlet):
+        assert np.linalg.norm(p.points[0] - ends[i].centre) < 1.0          # each path starts at its own inlet
+    for p, o in zip(v.paths, v.path_outlet):
+        assert np.linalg.norm(p.points[-1] - ends[o].centre) < 1.0
+
+
+@pytest.mark.vmtk
+def test_capped_surface_keeps_cap_ids(straight_vessel):
+    ids = np.asarray(straight_vessel.capped.cell_data["CellEntityIds"])
+    assert set(np.unique(ids).tolist()) == {1} | set(straight_vessel.cap_end)
+    assert sorted(straight_vessel.cap_end.values()) == [0, 1]
+
+
+def test_roles_need_an_inlet_and_an_outlet():
+    with pytest.raises(ValueError, match="at least one inlet and one outlet"):
+        prepare_vessel(straight_tube(), roles=["outlet", "outlet"])
+
+
+def test_default_roles_from_several_inlet_points():
+    from shapes import h_vessel
+    from vsw.vessel import default_roles
+    ends = find_open_ends(h_vessel())
+    near = np.array([[-6.0, 0, -15.0], [6.0, 0, -15.0]])
+    roles = default_roles(ends, near)
+    assert sorted(e.centre[2] < 0 for e, r in zip(ends, roles) if r == "inlet") == [True, True]
+    assert roles.count("outlet") == 2

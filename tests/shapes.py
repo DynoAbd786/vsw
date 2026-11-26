@@ -158,3 +158,15 @@ def fusiform() -> pv.PolyData:
     return _implicit(lambda p: np.minimum(_tube_sdf(p, 2.0), _sphere_sdf(p, (0, 0, 0), 3.5)),
                      (-4.0, -4.0, -h - 0.5), (4.0, 4.0, h + 0.5),
                      [((0, 0, 1), (0, 0, h)), ((0, 0, -1), (0, 0, -h))])
+
+
+def h_vessel() -> pv.PolyData:
+    """Two parallel tubes (r=1.5, at x=-6 and x=+6, along z in [-15, 15]) joined by a r=1.2 bridge along x
+    at z=0: four open ends, for several inlets (the two at z=-15 in the tests)."""
+    def sdf(p):
+        left = np.hypot(p[:, 0] + 6, p[:, 1]) - 1.5
+        right = np.hypot(p[:, 0] - 6, p[:, 1]) - 1.5
+        bridge = np.maximum(np.hypot(p[:, 1], p[:, 2]) - 1.2, np.abs(p[:, 0]) - 6)
+        return np.minimum.reduce([left, right, bridge])
+    return _implicit(sdf, (-8.0, -2.0, -15.5), (8.0, 2.0, 15.5),
+                     [((0, 0, 1), (0, 0, 15.0)), ((0, 0, -1), (0, 0, -15.0))])

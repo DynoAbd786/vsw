@@ -35,7 +35,8 @@ def _cmd_deploy(args) -> int:
             print("--inlet-point needs at least one --outlet-point (and the other way round)", file=sys.stderr)
             return EXIT["error"]
         seeds = (args.inlet_point, args.outlet_point)
-    r = deploy_case(args.surface, args.aneurysm, args.out, inlet_near=args.inlet_near, path_index=args.path,
+    r = deploy_case(args.surface, args.aneurysm, args.out,
+                    inlet_near=None if args.inlet_near is None else np.array(args.inlet_near), path_index=args.path,
                     device=device, scale=args.scale, seeds=seeds, centre_s=args.centre)
     print(f"{r.case_id}: {r.category}")
     for c in r.metrics.get("checks", []):
@@ -99,7 +100,8 @@ def build_parser() -> argparse.ArgumentParser:
     dp = sub.add_parser("deploy", help="deploy a stent into one vessel surface")
     dp.add_argument("surface")
     dp.add_argument("--aneurysm", type=_point, required=True, help="a point on the aneurysm, X,Y,Z in mm")
-    dp.add_argument("--inlet-near", type=_point, help="pick the open end nearest this point as the inlet")
+    dp.add_argument("--inlet-near", type=_point, action="append",
+                    help="the open end nearest this point is an inlet (repeat for several inlets)")
     dp.add_argument("--inlet-point", type=_point, help="inlet seed for a surface with no open ends")
     dp.add_argument("--outlet-point", type=_point, action="append", default=[], help="outlet seed (repeatable)")
     dp.add_argument("--path", type=int, help="centreline path index to stent along")

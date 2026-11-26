@@ -1,5 +1,5 @@
 """Vessel surfaces: loading, open ends, and centreline paths (via the VMTK bridge)."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path as FilePath
 
 import numpy as np
@@ -105,7 +105,11 @@ class Vessel:
     ends: list[OpenEnd]
     centrelines: pv.PolyData
     paths: list[Path]
-    inlet: int | None = None  # index into ends; None for a closed surface prepared from seeds
+    inlet: int | None = None  # the first inlet's index into ends; None for a closed surface prepared from seeds
+    roles: list[str] = field(default_factory=list)      # per open end: "inlet" | "outlet" (empty for seeds)
+    path_inlet: list[int] = field(default_factory=list)  # per path: its inlet (end index, or seed index)
+    path_outlet: list[int] = field(default_factory=list)  # per path: its outlet (end index, or seed index)
+    cap_end: dict[int, int] = field(default_factory=dict)  # capped CellEntityIds cap id -> end index
 
 
 def _paths(centrelines: pv.PolyData) -> list[Path]:
@@ -119,26 +123,65 @@ def _paths(centrelines: pv.PolyData) -> list[Path]:
     return out
 
 
-def prepare_vessel(surface: pv.PolyData, inlet_near: np.ndarray | None = None,
-                   seeds: tuple[np.ndarray, list[np.ndarray]] | None = None, step: float = 0.1) -> Vessel:
-    """Find open ends, cap, and compute centrelines. Inlet = end nearest `inlet_near`, else the largest."""
+def default_roles(ends: list[OpenEnd], inlet_near: np.ndarray | None = None) -> list[str]:
+    """The end nearest each `inlet_near` point (one point or several) is an inlet, else the largest end is
+    the one inlet; every other end is an outlet."""
+    if inlet_near is None:
+        inlets = {0}
+    else:
+        pts = np.atleast_2d(np.asarray(inlet_near, float))
+        inlets = {int(np.argmin([np.linalg.norm(e.centre - p) for e in ends])) for p in pts}
+    return ["inlet" if k in inlets else "outlet" for k in range(len(ends))]
+
+
+def _cap_ends(capped: pv.PolyData, ends: list[OpenEnd]) -> dict[int, int]:
+    if "CellEntityIds" not in capped.cell_data or not ends:
+        return {}
+    ids = np.asarray(capped.cell_data["CellEntityIds"])
+    centres = np.asarray(capped.cell_centers().points)
+    out = {}
+    for cap in np.unique(ids):
+        if cap == 1:          # the wall
+            continue
+        c = centres[ids == cap].mean(axis=0)
+        out[int(cap)] = int(np.argmin([np.linalg.norm(e.centre - c) for e in ends]))
+    return out
+
+
+def prepare_vessel(surface: pv.PolyData, roles: list[str] | None = None, inlet_near: np.ndarray | None = None,
+                   seeds: tuple | None = None, step: float = 0.1) -> Vessel:
+    """Find open ends, cap, and compute centrelines from every inlet to every outlet.
+
+    `roles` labels each open end (indexed like find_open_ends) "inlet" or "outlet"; by default the end
+    nearest `inlet_near` (else the largest) is the one inlet. `seeds` = (sources, targets) points for a
+    surface with no open ends; a single source point is accepted as before."""
     ends = find_open_ends(surface)
-    inlet = None
     if seeds is not None:
-        source, targets = np.asarray(seeds[0], float), [np.asarray(t, float) for t in seeds[1]]
-        cap = bool(ends)
+        src = np.asarray(seeds[0], float)
+        sources = [src] if src.ndim == 1 else [np.asarray(x, float) for x in seeds[0]]
+        targets = [np.asarray(t, float) for t in seeds[1]]
+        cap, roles, inlet_ids, outlet_ids = bool(ends), [], list(range(len(sources))), list(range(len(targets)))
     elif not ends:
         raise NoOpenEndsError("the surface has no open ends, so the inlet and outlets cannot be found; "
                               "give them with --inlet-point X,Y,Z and --outlet-point X,Y,Z (or seeds=...)")
     else:
-        if inlet_near is not None:
-            inlet = int(np.argmin([np.linalg.norm(e.centre - inlet_near) for e in ends]))
-        else:
-            inlet = 0
-        source = ends[inlet].centre
-        targets = [e.centre for k, e in enumerate(ends) if k != inlet]
-        cap = True
+        roles = list(roles) if roles is not None else default_roles(ends, inlet_near)
+        if len(roles) != len(ends):
+            raise ValueError(f"{len(roles)} roles given for {len(ends)} open ends")
+        inlet_ids = [k for k, r in enumerate(roles) if r == "inlet"]
+        outlet_ids = [k for k, r in enumerate(roles) if r == "outlet"]
+        if not inlet_ids or not outlet_ids:
+            raise ValueError("label at least one inlet and one outlet")
+        sources, targets, cap = [ends[k].centre for k in inlet_ids], [ends[k].centre for k in outlet_ids], True
     out, _ = run_job("prepare", {"surface": surface},
-                     {"cap": cap, "source": source.tolist(), "targets": [t.tolist() for t in targets], "step": step})
-    return Vessel(surface=surface, capped=out["capped"], ends=ends, centrelines=out["centrelines"],
-                  paths=_paths(out["centrelines"]), inlet=inlet)
+                     {"cap": cap, "sources": [x.tolist() for x in sources], "targets": [t.tolist() for t in targets],
+                      "step": step})
+    centrelines = out["centrelines"]
+    paths = _paths(centrelines)
+    src_index = (np.asarray(centrelines.cell_data["SourceIndex"]) if "SourceIndex" in centrelines.cell_data
+                 else np.zeros(len(paths), int))
+    path_inlet = [inlet_ids[int(k)] for k in src_index]
+    path_outlet = [outlet_ids[int(np.argmin([np.linalg.norm(p.points[-1] - t) for t in targets]))] for p in paths]
+    return Vessel(surface=surface, capped=out["capped"], ends=ends, centrelines=centrelines, paths=paths,
+                  inlet=(inlet_ids[0] if roles else None), roles=roles, path_inlet=path_inlet,
+                  path_outlet=path_outlet, cap_end=_cap_ends(out["capped"], ends) if roles else {})
