@@ -67,3 +67,33 @@ def test_every_wire_keeps_its_length_over_a_one_sided_bulge():
     br = lay_braid(pts, u, dev, 0.0)
     assert check_wire_lengths(br, dev).value < 0.002, check_wire_lengths(br, dev)
     assert check_spacing(br).passed
+
+
+def test_braid_laid_upstream_from_the_far_end():
+    # unsheathing: the far end grips first, so the braid is laid from there towards the catheter
+    dev = BraidedDevice(4.0, 20.0)
+    pts, u = cylinder_points(1.735, 50.0)
+    b = lay_braid(pts, u, dev, 45.0, toward=-1)
+    assert np.allclose([w[0][2] for w in b.wires], 45.0, atol=0.03)
+    z = np.concatenate(b.wires)[:, 2]
+    assert z.max() == pytest.approx(45.0, abs=0.03) and z.max() - z.min() == pytest.approx(33.35, rel=0.02)
+    lengths = [np.linalg.norm(np.diff(w, axis=0), axis=1).sum() for w in b.wires]
+    assert np.allclose(lengths, dev.wire_length, rtol=0.01)
+    assert all(np.all(np.diff(uv[:, 0]) <= 0) for uv in b.uv)        # row coordinates run upstream
+
+
+def test_braid_runs_off_envelope_upstream():
+    pts, u = cylinder_points(1.735, 20.0)
+    with pytest.raises(BraidError):
+        lay_braid(pts, u, BraidedDevice(4.0, 20.0), 19.0, toward=-1)
+
+
+def test_partial_braid_stops_where_the_envelope_ends():
+    # replay frames: wire beyond the envelope is still in the catheter
+    dev = BraidedDevice(4.0, 20.0)
+    pts, u = cylinder_points(1.735, 20.0)
+    b = lay_braid(pts, u, dev, 19.0, toward=-1, partial=True)
+    z = np.concatenate(b.wires)[:, 2]
+    assert z.min() == pytest.approx(0.0, abs=0.06)
+    lengths = [np.linalg.norm(np.diff(w, axis=0), axis=1).sum() for w in b.wires]
+    assert max(lengths) < dev.wire_length

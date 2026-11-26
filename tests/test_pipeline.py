@@ -81,3 +81,15 @@ def test_vmtk_version_is_asked_once_per_process(monkeypatch):
     v1, v2 = pipeline._versions(), pipeline._versions()
     assert v1["vmtk_env"] == v2["vmtk_env"] == {"vmtk": "x"}
     assert len(calls) == 1
+
+
+
+@pytest.mark.vmtk
+def test_braid_starts_at_the_planned_far_end(side_vessel):
+    from vsw.pipeline import deploy_placement
+    from vsw.placement import plan_placement
+    p = plan_placement(side_vessel, np.array([0, 7.0, 0]))
+    dep = deploy_placement(side_vessel, p)
+    far = [p.path.project(w[0])[0] for w in dep.braid.wires]
+    assert np.allclose(far, p.s_end, atol=0.15)    # 3 rings: the anchor snaps to a ring; jittered centreline
+    assert dep.passed

@@ -60,13 +60,13 @@ def test_branch_and_aneurysm_openings(sab_vessel):
     assert sac.any() and (lab[sac] == ANEURYSM_OPENING).all()
 
 
-def test_envelope_reaches_a_full_wire_length(straight_vessel):
-    # a braid in a narrowing vessel can get longer than predicted; the envelope must reach as far as a
-    # fully stretched wire could (or the vessel end)
+def test_envelope_reaches_a_full_wire_length_upstream(straight_vessel):
+    # the braid is laid from the far end towards the catheter and can get longer than predicted in a
+    # narrowing vessel: the envelope must reach as far upstream as a fully stretched wire could
     dev = BraidedDevice(4.0, 10.0)
-    env = make_envelope(fixed_placement(straight_vessel, dev, 10, 20))
-    path_len = straight_vessel.paths[0].length
-    assert env.u[-1] >= min(path_len, 10 + dev.wire_length) - 0.06
+    env = make_envelope(fixed_placement(straight_vessel, dev, 30, 40))
+    assert env.u[0] <= max(0.0, 40 - dev.wire_length) + 0.06
+    assert env.u[-1] >= 40.0
 
 
 def test_floating_rings_are_not_openings(straight_vessel):
@@ -152,3 +152,19 @@ def test_opening_is_bridged_without_a_ledge(side_vessel):
     lab = classify_openings(b, np.array([0, 7.0, 0]), neck_rows=(env.u >= 15.8) & (env.u <= 20.3), field=f,
                             wire_radius=dev.wire_radius)
     assert (lab == ANEURYSM_OPENING).any()                # the opening is still found
+
+
+def test_unsheathing_opens_the_far_end_first(straight_vessel):
+    # the device leaves the microcatheter downstream end first; each ring opens as it is released
+    dev = BraidedDevice(4.5, 20.0)
+    env, r = _run(straight_vessel, dev, 15, 45)
+    n_u = len(env.u)
+    assert r.front.shape == (len(r.frames),) and r.front[0] == n_u and r.front[-1] == 0
+    assert np.all(np.diff(r.front) <= 0)                                  # the front only moves upstream
+    k = len(r.frames) // 4
+    radius = np.linalg.norm(r.frames[k] - env.centres[:, None, :], axis=2).mean(axis=1)
+    released = np.arange(n_u) >= r.front[k]
+    assert 0 < released.sum() < n_u
+    assert radius[~released].max() < 0.31                                 # still crimped in the catheter
+    assert radius[-60:-20].mean() > 1.9          # the far end is open (tube r=2; the last 20 rings meet the cap)
+    assert r.converged and (r.state[20:-20] == CONTACT).mean() > 0.99      # and the end result is unchanged

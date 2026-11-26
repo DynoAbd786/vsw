@@ -11,12 +11,13 @@ from vsw.device import BraidedDevice
 from vsw.field import MAX_DIST, WallField, wall_query
 from vsw.placement import Placement
 
-FREE, CONTACT, CAPPED = 0, 1, 2
+FREE, CONTACT, CAPPED, SHEATHED = 0, 1, 2, 3   # SHEATHED: still in the microcatheter
 WALL, ANEURYSM_OPENING, BRANCH_OPENING = 0, 1, 2
 
 STEP = 0.005     # mm of outward push per step (a third of a wire diameter)
 SMOOTH = 0.2     # fraction of the way to the neighbour average per step
 CHECK_EVERY = 25
+CONE_DIAMETERS = 1.5   # a ring opens within about this many rated diameters of the microcatheter tip
 
 
 @dataclass
@@ -37,15 +38,17 @@ class ExpansionResult:
     steps: int
     seconds: float
     frames: np.ndarray   # (F,n_u,n_v,3) float32
+    front: np.ndarray | None = None   # (F,) first released ring per frame (rings >= it have left the catheter)
 
 
 def make_envelope(placement: Placement, du: float = 0.05, n_v: int = 96, margin: float = 0.2) -> Envelope:
     path = placement.path
     L = placement.s_end - placement.s_start
-    u0 = max(0.0, placement.s_start - margin * L)
-    # downstream, reach as far as a fully stretched wire could, so a braid that lengthens in a narrowing
-    # vessel never runs off the surface (unless the vessel itself ends)
-    u1 = min(path.length, max(placement.s_end + margin * L, placement.s_start + placement.device.wire_length))
+    # the braid is laid from the far end (s_end) back towards the catheter: upstream, reach as far as a fully
+    # stretched wire could, so a braid that lengthens in a narrowing vessel never runs off the surface
+    # (unless the vessel itself ends)
+    u0 = max(0.0, min(placement.s_start - margin * L, placement.s_end - placement.device.wire_length))
+    u1 = min(path.length, placement.s_end + margin * L)
     u = np.linspace(u0, u1, int(np.ceil((u1 - u0) / du)) + 1)
     centres = np.array([path.point_at(s) for s in u])
     tangents = np.array([path.tangent_at(s) for s in u])
@@ -61,6 +64,23 @@ def make_envelope(placement: Placement, du: float = 0.05, n_v: int = 96, margin:
     th = 2 * np.pi * np.arange(n_v) / n_v
     pts = centres[:, None, :] + r0 * (np.cos(th)[None, :, None] * e1[:, None, :] + np.sin(th)[None, :, None] * e2[:, None, :])
     return Envelope(u=u, n_v=n_v, centres=centres, tangents=tangents, frames=np.stack([e1, e2], axis=1), points=pts)
+
+
+@wp.kernel
+def _release(state: wp.array(dtype=wp.int32), first: int):
+    i = wp.tid()
+    if i >= first and state[i] == 3:   # SHEATHED -> FREE once the ring has left the microcatheter
+        state[i] = 0
+
+
+def release_interval(envelope: Envelope, device: BraidedDevice) -> int:
+    """Steps between releasing one ring and the next, so a ring opens within CONE_DIAMETERS rated diameters
+    of the catheter tip: (steps to open freely) / (rings in that cone)."""
+    r0 = float(np.linalg.norm(envelope.points[0, 0] - envelope.centres[0]))
+    free_steps = max(device.rated_envelope_radius - r0, 0.0) / STEP
+    du = float(np.mean(np.diff(envelope.u)))
+    cone_rows = CONE_DIAMETERS * 2 * device.rated_envelope_radius / du
+    return max(1, int(np.ceil(free_steps / cone_rows)))
 
 
 @wp.kernel
@@ -115,7 +135,10 @@ def _step(x: wp.array(dtype=wp.vec3), x_new: wp.array(dtype=wp.vec3), centres: w
 
 
 def expand(envelope: Envelope, field: WallField, device: BraidedDevice, max_steps: int = 20000,
-           tol: float = 1e-5, frame_every: int = 50) -> ExpansionResult:
+           tol: float = 1e-5, frame_every: int = 25) -> ExpansionResult:
+    """Unsheathing: every ring starts in the microcatheter at the crimped radius; rings are released one at a
+    time from the downstream (far) end, as the device is pushed out, and each released ring expands until
+    it touches the wall or reaches the rated radius. Converged once all are out and nothing moves."""
     t0 = time.time()
     dev = field.device
     n_u, n_v = len(envelope.u), envelope.n_v
@@ -124,17 +147,22 @@ def expand(envelope: Envelope, field: WallField, device: BraidedDevice, max_step
     x_new = wp.zeros(n, dtype=wp.vec3, device=dev)
     c = wp.array(envelope.centres.astype(np.float32), dtype=wp.vec3, device=dev)
     t = wp.array(envelope.tangents.astype(np.float32), dtype=wp.vec3, device=dev)
-    state = wp.zeros(n, dtype=wp.int32, device=dev)
+    state = wp.full(n, SHEATHED, dtype=wp.int32, device=dev)
     moved = wp.zeros(n, dtype=float, device=dev)
-    frames = [envelope.points.astype(np.float32)]
-    converged, steps = False, 0
+    every = release_interval(envelope, device)
+    frames, fronts = [envelope.points.astype(np.float32)], [n_u]
+    converged, steps, front = False, 0, n_u
     for steps in range(1, max_steps + 1):
+        if front > 0 and (steps - 1) % every == 0:
+            front -= 1
+            wp.launch(_release, dim=n, inputs=[state, front * n_v], device=dev)
         wp.launch(_step, dim=n, inputs=[x, x_new, c, t, state, moved, field.mesh.id, n_u, n_v, STEP, SMOOTH,
                                         device.wire_radius, device.rated_envelope_radius], device=dev)
         x, x_new = x_new, x
         if steps % frame_every == 0:
             frames.append(x.numpy().reshape(n_u, n_v, 3))
-        if steps % CHECK_EVERY == 0:
+            fronts.append(front)
+        if steps % CHECK_EVERY == 0 and front == 0:
             m = moved.numpy()
             if not np.all(np.isfinite(m)):
                 break
@@ -145,8 +173,9 @@ def expand(envelope: Envelope, field: WallField, device: BraidedDevice, max_step
     if not np.all(np.isfinite(pts)):
         converged = False
     frames.append(pts.astype(np.float32))
+    fronts.append(front)
     return ExpansionResult(points=pts, state=state.numpy().reshape(n_u, n_v).astype(np.int8), converged=converged,
-                           steps=steps, seconds=time.time() - t0, frames=np.stack(frames))
+                           steps=steps, seconds=time.time() - t0, frames=np.stack(frames), front=np.array(fronts))
 
 
 FLOATING_RING = 0.9  # a ring this fully capped is floating in a too-wide vessel, not crossing an opening
@@ -209,7 +238,8 @@ def bridge_openings(result: ExpansionResult, envelope: Envelope, field: WallFiel
     new = C + r[..., None] * dirs
     new = field.push_inside(new.reshape(-1, 3), device.wire_radius).reshape(n_u, n_v, 3)
     frames = np.concatenate([result.frames, new[None].astype(np.float32)])
-    return dataclasses.replace(result, points=new, frames=frames)
+    front = None if result.front is None else np.r_[result.front, 0]
+    return dataclasses.replace(result, points=new, frames=frames, front=front)
 
 
 def classify_openings(result: ExpansionResult, aneurysm_point: np.ndarray,

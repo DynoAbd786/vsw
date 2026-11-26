@@ -46,10 +46,15 @@ def _place(points: np.ndarray, cum: np.ndarray, row: int, frac: np.ndarray) -> t
     return p, col % n_v
 
 
-def lay_braid(points: np.ndarray, u: np.ndarray, device: BraidedDevice, u_start: float) -> Braid:
-    """Wires from the row at `u_start`, each until its own 3D length reaches the design length (so in a
-    bend or over a one-sided bulge the wire ends are slightly staggered, as in a real braid). The twist
-    per ring is shared, which keeps the wires evenly spaced. Raises BraidError if the envelope ends first."""
+def lay_braid(points: np.ndarray, u: np.ndarray, device: BraidedDevice, u_start: float, toward: int = 1,
+              partial: bool = False) -> Braid:
+    """Wires from the row at `u_start`, walking downstream (toward=+1) or upstream (toward=-1), each until its
+    own 3D length reaches the design length (so in a bend or over a one-sided bulge the wire ends are
+    slightly staggered, as in a real braid). The twist per ring is shared, which keeps the wires evenly
+    spaced. Raises BraidError if the envelope ends first, unless `partial` (a replay frame: the rest of
+    the wire is still in the catheter), when the wires stop there."""
+    if toward not in (1, -1):
+        raise ValueError("toward is +1 (downstream) or -1 (upstream)")
     n_u, n_v, _ = points.shape
     n = device.n_wires
     half = n // 2
@@ -67,28 +72,31 @@ def lay_braid(points: np.ndarray, u: np.ndarray, device: BraidedDevice, u_start:
     wires = [[p_prev[k]] for k in range(n)]
     uvs = [[(float(i), 2 * np.pi * c_prev[k] / n_v)] for k in range(n)]
     while active.any():
-        if i >= n_u - 1:
+        j = i + toward
+        if not 0 <= j < n_u:
+            if partial:
+                break
             raise BraidError(f"the braid ran off the end of the expanded surface after {done[active].min():.1f} of "
                              f"{total:.1f} mm of wire; the envelope is too short for this device here")
-        r = 0.5 * (perimeter[i] + perimeter[i + 1]) / (2 * np.pi)
+        r = 0.5 * (perimeter[i] + perimeter[j]) / (2 * np.pi)
         sin_a = min(MAX_SIN, sin0 * r / device.rated_envelope_radius)
         cos_a = np.sqrt(1 - sin_a ** 2)
-        phase += (sin_a / cos_a) * step[i] / (2 * np.pi * r)
-        p_new, c_new = _place(points, cum, i + 1, material + direction * phase)
+        phase += (sin_a / cos_a) * step[min(i, j)] / (2 * np.pi * r)
+        p_new, c_new = _place(points, cum, j, material + direction * phase)
         chord = np.linalg.norm(p_new - p_prev, axis=1)
         for k in np.nonzero(active)[0]:
             if done[k] + chord[k] >= total:                 # this wire ends between the two rings
                 t = (total - done[k]) / max(chord[k], 1e-12)
                 wires[k].append((1 - t) * p_prev[k] + t * p_new[k])
                 dc = (c_new[k] - c_prev[k] + n_v / 2) % n_v - n_v / 2
-                uvs[k].append((i + t, 2 * np.pi * ((c_prev[k] + t * dc) % n_v) / n_v))
+                uvs[k].append((i + toward * t, 2 * np.pi * ((c_prev[k] + t * dc) % n_v) / n_v))
                 done[k] = total
                 active[k] = False
             else:
                 wires[k].append(p_new[k])
-                uvs[k].append((float(i + 1), 2 * np.pi * c_new[k] / n_v))
+                uvs[k].append((float(j), 2 * np.pi * c_new[k] / n_v))
                 done[k] += chord[k]
         p_prev, c_prev = p_new, c_new
-        i += 1
+        i = j
     return Braid(wires=[np.asarray(w) for w in wires], uv=[np.asarray(x) for x in uvs], direction=direction,
                  design_length=total, u_start=float(u_start))

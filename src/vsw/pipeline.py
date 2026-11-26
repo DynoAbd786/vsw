@@ -159,7 +159,7 @@ def deploy_placement(vessel, placement) -> Deployment:
                                wire_radius=dev.wire_radius)
     lap("expand")
     try:
-        braid = lay_braid(res.points, env.u, dev, placement.s_start)
+        braid = lay_braid(res.points, env.u, dev, placement.s_end, toward=-1)   # far end grips first
     except BraidError as e:
         if env.u[-1] >= placement.path.length - 1e-6:   # the vessel ends before the braid does
             raise OutOfDeviceRange("vessel end", f"{e}; the vessel ends {placement.path.length - placement.s_start:.1f} mm "
