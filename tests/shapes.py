@@ -131,6 +131,17 @@ def _profile_tube_sdf(p, radius_of_z):
     return np.hypot(p[:, 0], p[:, 1]) - radius_of_z(p[:, 2])
 
 
+def side_aneurysm_with_short_twig() -> pv.PolyData:
+    """Aneurisk 0001's layout: side_aneurysm() on a long parent that narrows gradually from r=2 at z=8 to
+    r=0.8 at z=40, plus a short r=0.5 twig leaving at z=6 towards +x and ending at x=4. Over everything
+    downstream the twig's path is mostly wide parent (a high median radius); the parent's is mostly taper."""
+    rz = lambda z: np.interp(z, [8.0, 40.0], [2.0, 0.8])
+    return _implicit(lambda p: np.minimum.reduce([_profile_tube_sdf(p, rz), _sphere_sdf(p, (0, 4.0, 0), 3.0),
+                                                  _branch_sdf(p, 6.0, 0.5)]),
+                     (-3.5, -2.5, -18.5), (4.5, 7.5, 40.5),
+                     [((0, 0, 1), (0, 0, 40.0)), ((0, 0, -1), (0, 0, -18.0)), ((1, 0, 0), (4.0, 0, 0))])
+
+
 def side_aneurysm_tapered(r: float = 2.0, r_narrow: float = 0.9) -> pv.PolyData:
     """side_aneurysm() whose vessel narrows from r to r_narrow between z=5.0 and z=5.6: no single device
     fits both ends."""

@@ -18,6 +18,7 @@ MAX_COMPRESSION = 0.30      # a stent end may be at most 30% narrower than the d
 MIN_VESSEL = 2.0            # mm; smallest parent vessel in the Pipeline's labelled range (2.0–5.0 mm)
 END_ZONE = 1.0              # mm at each stent end over which the end diameter is averaged
 NECK_SNAP = 3.0             # mm along the path to look for the opening when the anchor sits at its rim
+DOWNSTREAM_WINDOW = 15.0    # mm past the anchor over which paths sharing it are compared (where the stent lands)
 
 
 class PlacementError(ValueError):
@@ -91,14 +92,18 @@ def locate_anchor(vessel: Vessel, aneurysm_point: np.ndarray, path_index: int | 
     wide = [c for c in cands if c[0] >= 0.95 * r_max]
     _, _, i, s = max(wide, key=lambda c: c[1])  # nearest among the widest
     if path_index is None:
-        # paths sharing this point (common trunk): prefer the wider one downstream
+        # paths sharing this point (common trunk): prefer the one that stays wide where the stent lands.
+        # Only the next DOWNSTREAM_WINDOW mm count, and a path that ends inside it counts as zero there:
+        # a median over everything downstream favoured a short twig (a few mm of the wide trunk, then the
+        # twig) over a long parent that narrows gradually far away (Aneurisk 0001).
         o = vessel.paths[i].point_at(s)
         sharing = [k for k, p in enumerate(vessel.paths) if p.project(o)[1] < 0.05]
 
         def downstream_radius(k):
             pk = vessel.paths[k]
-            sk = pk.project(o)[0]
-            return float(np.median(pk.radius[pk.s >= sk])) if np.any(pk.s >= sk) else 0.0
+            ss = pk.project(o)[0] + np.arange(0.0, DOWNSTREAM_WINDOW, ANCHOR_STEP)
+            r = np.where(ss <= pk.length, np.interp(ss, pk.s, pk.radius), 0.0)
+            return float(np.median(r))
 
         i = max(sharing, key=downstream_radius)
         s = vessel.paths[i].project(o)[0]

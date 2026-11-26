@@ -58,6 +58,16 @@ def test_parent_chosen_over_branch_near_dome():
 
 
 @pytest.mark.vmtk
+def test_parent_chosen_over_short_twig_just_downstream():
+    from shapes import side_aneurysm_with_short_twig
+    from vsw.placement import locate_anchor
+    v = prepare_vessel(side_aneurysm_with_short_twig(), inlet_near=np.array([0, 0, -18]))
+    assert len(v.paths) == 2
+    i, _ = locate_anchor(v, np.array([0, 7.0, 0]))
+    assert v.paths[i].points[-1][2] == pytest.approx(40, abs=0.5)      # the parent, not the twig to x=4
+
+
+@pytest.mark.vmtk
 @pytest.mark.data
 def test_aneurisk_0012_neck_next_to_anchor(data_dir):
     # the line-of-sight anchor sits at the rim, where the sideways ray grazes the wall (1.4 radii);
