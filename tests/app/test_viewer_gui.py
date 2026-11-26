@@ -61,3 +61,34 @@ def test_viewer_applies_remembered_visibility(qtbot):
     v.frame("vessel")
     v.set_opacity("vessel", 0.8)
     v.close()
+
+
+def test_replay_stops_when_the_plan_changes(qtbot):
+    import numpy as np
+    from vsw.app.viewer import Viewer
+    v = Viewer()
+    qtbot.addWidget(v.widget())
+    v.widget().show()
+    frames = np.zeros((20, 3, 8, 3)) + np.arange(8)[None, None, :, None]
+    finished = []
+    v.play_expansion(frames, interval_ms=20, on_finished=lambda: finished.append(1))
+    v.show_plan(None)
+    qtbot.wait(800)
+    assert finished == [] and "envelope" not in v.layers()
+    v.close()
+
+
+def test_f_frames_even_when_the_3d_view_has_focus(qtbot, tmp_path):
+    from PySide6.QtCore import QSettings, Qt
+    from PySide6.QtTest import QTest
+    from vsw.app.hybrid import HybridWindow
+    from vsw.app.session import Session
+    from vsw.app.viewer import Viewer
+    w = HybridWindow(Session(), Viewer(), settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    qtbot.addWidget(w)
+    w.show()
+    framed = []
+    w.viewer.frame = lambda name: framed.append(name)
+    w.viewer.widget().setFocus()
+    QTest.keyClick(w.viewer.widget(), Qt.Key_F)
+    assert framed == ["vessel"]

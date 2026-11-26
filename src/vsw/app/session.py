@@ -131,6 +131,10 @@ class Session:
         if step <= Step.EXPORT:
             self.last_run: Path | None = None
 
+    def invalidate(self, step: Step, reason: str) -> None:
+        """Forget results from `step` on because an input the window holds changed (e.g. the inlet)."""
+        self._clear_from(step, reason)
+
     def completed(self) -> Step | None:
         if self.surface is None:
             return None

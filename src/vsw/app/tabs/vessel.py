@@ -5,7 +5,7 @@ import numpy as np
 from PySide6.QtWidgets import (QAbstractItemView, QDoubleSpinBox, QFileDialog, QFormLayout, QHBoxLayout, QLabel,
                                QPushButton, QTableWidget, QTableWidgetItem)
 
-from vsw.app.session import Action
+from vsw.app.session import Action, Step
 from vsw.app.tabs import Group, Tab
 
 MESH_FILTER = "Surfaces (*.vtp *.stl *.obj *.vtk)"
@@ -68,7 +68,7 @@ class EndsGroup(Group):
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setMaximumHeight(160)
-        self.table.itemSelectionChanged.connect(lambda: self.viewer.show_ends(self.session.ends, self.selected_inlet()))
+        self.table.itemSelectionChanged.connect(self._inlet_changed)
         self.layout_.addWidget(self.table)
         row = QHBoxLayout()
         self.pick_inlet = QPushButton("Pick inlet")
@@ -88,6 +88,16 @@ class EndsGroup(Group):
 
     def row_count(self) -> int:
         return self.table.rowCount()
+
+    def _inlet_changed(self) -> None:
+        s, inlet = self.session, self.selected_inlet()
+        self.viewer.show_ends(s.ends, inlet)
+        if s.vessel is not None and inlet is not None and inlet != s.inlet and not self.window_.busy:
+            s.invalidate(Step.ENDS, "the inlet changed")
+            self.viewer.show_aneurysm(None)
+            self.viewer.show_plan(None)
+            self.viewer.show_centrelines(None)
+            self.window_.refresh()
 
     def selected_inlet(self) -> int | None:
         rows = self.table.selectionModel().selectedRows()

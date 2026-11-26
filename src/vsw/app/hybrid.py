@@ -3,7 +3,7 @@
 import traceback
 from typing import Callable
 
-from PySide6.QtCore import QObject, QSettings, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QSettings, Qt, Signal
 from pathlib import Path
 
 from PySide6.QtGui import QAction, QFont, QKeySequence, QShortcut
@@ -117,6 +117,8 @@ class HybridWindow(QMainWindow):
         self.set_properties(self.properties)
 
         self.setAcceptDrops(True)
+        # QVTKRenderWindowInteractor hands every key to VTK and never ignores it: catch ours first.
+        self.viewer.widget().installEventFilter(self)
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.cancel_pick)
         self.viewer.show_overlay(EMPTY_HINT)
 
@@ -180,12 +182,22 @@ class HybridWindow(QMainWindow):
             return
         self.vessel_tab.load.open_path(paths[0])
 
-    def keyPressEvent(self, event):
-        if event.key() == Qt.Key_Escape:   # also reached when a child widget has focus and ignores Esc
+    def eventFilter(self, obj, event):
+        if obj is self.viewer.widget() and event.type() == QEvent.KeyPress and self._handle_key(event):
+            return True
+        return super().eventFilter(obj, event)
+
+    def _handle_key(self, event) -> bool:
+        if event.key() == Qt.Key_Escape:
             self.cancel_pick()
-            return
+            return True
         if event.key() == Qt.Key_F and not event.modifiers():
             self.viewer.frame("stent" if self.session.deployment is not None else "vessel")
+            return True
+        return False
+
+    def keyPressEvent(self, event):
+        if self._handle_key(event):   # also reached when a child widget has focus and ignores the key
             return
         super().keyPressEvent(event)
 

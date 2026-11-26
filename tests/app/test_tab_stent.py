@@ -71,3 +71,15 @@ def test_deploy_explains_why_it_is_disabled(qtbot, prepared_hybrid):
     w, _ = prepared_hybrid
     assert w.stent_tab.deploy.reason_label.text() == "Mark the aneurysm first"
     assert not w.stent_tab.deploy.body.isEnabled()
+
+
+def test_replay_never_draws_a_stale_stent(qtbot, prepared_hybrid):
+    # review: a replay still running when the plan changed drew the old stent back when it finished
+    w, fv = prepared_hybrid
+    _pick(w)
+    w.stent_tab.deploy.deploy()
+    qtbot.waitUntil(lambda: not w.busy and w.session.deployment is not None, timeout=90000)
+    w.vessel_tab.aneurysm.pick(np.array([0, 6.9, 0.3]))    # mid-replay: the deployment is cleared
+    n = len(fv.calls)
+    fv.finish_replay()
+    assert "show_result" not in [c[0] for c in fv.calls[n:]]

@@ -137,7 +137,7 @@ class DeployGroup(Group):
 
     def deploy(self) -> None:
         def done(dep):
-            self.viewer.play_expansion(dep.expansion.frames, on_finished=lambda: self.viewer.show_result(dep))
+            self.viewer.play_expansion(dep.expansion.frames, on_finished=lambda: self._show_if_current(dep))
             results = getattr(self.window_, "results_tab", None)
             if results is not None:
                 self.window_.tabs.setCurrentWidget(results)
@@ -147,7 +147,12 @@ class DeployGroup(Group):
     def replay(self) -> None:
         dep = self.session.deployment
         if dep is not None:
-            self.viewer.play_expansion(dep.expansion.frames, on_finished=lambda: self.viewer.show_result(dep))
+            self.viewer.play_expansion(dep.expansion.frames, on_finished=lambda: self._show_if_current(dep))
+
+    def _show_if_current(self, dep) -> None:
+        """A replay can end after the plan changed; never draw a deployment the session no longer has."""
+        if self.session.deployment is dep:
+            self.viewer.show_result(dep)
 
     def update_view(self) -> None:
         dep = self.session.deployment

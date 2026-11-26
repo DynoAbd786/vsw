@@ -57,14 +57,22 @@ class Viewer:
             self._qi.reset_camera(bounds=actor.GetBounds())
             self._qi.render()
 
+    def _stop_replay(self) -> None:
+        if self._timer is not None:
+            self._timer.stop()
+            self._timer = None
+
     def _drop(self, *names: str) -> None:
         for name in names:
+            if name == "envelope":   # the replay animates this layer: stop it with it
+                self._stop_replay()
             if name in self._actors:
                 self._qi.remove_actor(self._actors.pop(name), render=False)
             if name == "ends":   # add_point_labels also adds a "<name>-points" actor of its own
                 self._qi.remove_actor("ends-points", render=False)
 
     def show_vessel(self, surface) -> None:
+        self._stop_replay()
         self._drop("ends", "centrelines", "aneurysm", "plan", "envelope", "stent")
         self._vessel = surface
         self._put("vessel", self._qi.add_mesh(surface, color=VESSEL, opacity=0.35, smooth_shading=True,
@@ -82,6 +90,10 @@ class Viewer:
         self._qi.render()
 
     def show_centrelines(self, centrelines) -> None:
+        if centrelines is None:
+            self._drop("centrelines")
+            self._qi.render()
+            return
         self._put("centrelines", self._qi.add_mesh(centrelines, color="black", line_width=2, pickable=False))
         self._qi.render()
 
@@ -94,6 +106,7 @@ class Viewer:
         self._qi.render()
 
     def show_plan(self, placement) -> None:
+        self._stop_replay()
         self._drop("plan", "envelope", "stent")
         if placement is not None:
             path = placement.path
@@ -130,8 +143,6 @@ class Viewer:
         self._timer.start(interval_ms)
 
     def show_result(self, dep) -> None:
-        if self._timer is not None:
-            self._timer.stop()
         self._drop("plan", "envelope")
         stent = dep.stent.copy()
         if self._vessel is not None:
@@ -150,6 +161,8 @@ class Viewer:
     def pause(self, paused: bool) -> None:
         """Stop all drawing while a worker thread uses VTK (VTK is not thread-safe: drawing during a deploy
         deadlocked the app). Resuming redraws once."""
+        if paused:
+            self._stop_replay()   # its timer would draw (and touch VTK) during the job
         self._qi.suppress_rendering = bool(paused)
         self._qi.setUpdatesEnabled(not paused)   # Qt paint events would call VTK's Render directly
         self._qi.setEnabled(not paused)          # no mouse interaction (which also renders)
@@ -181,6 +194,5 @@ class Viewer:
         self._qi.screenshot(str(path))
 
     def close(self) -> None:
-        if self._timer is not None:
-            self._timer.stop()
+        self._stop_replay()
         self._qi.close()

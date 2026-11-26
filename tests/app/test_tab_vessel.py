@@ -78,3 +78,17 @@ def test_new_inlet_after_deploy_announces_clearing(qtbot, prepared_hybrid):
     qtbot.waitUntil(lambda: not w.busy and w.session.next_action() == Action.PICK_ANEURYSM, timeout=60000)
     qtbot.waitUntil(lambda: any(l.split("  ", 1)[1].startswith("Cleared") for l in w.console_dock.lines()), timeout=2000)
     assert ("show_plan", (None,)) in fv.calls[n:]
+
+
+@pytest.mark.vmtk
+def test_choosing_another_inlet_clears_later_results(qtbot, prepared_hybrid):
+    # review: the 3D label moved to the new inlet but the old centrelines, plan and deployment stayed
+    w, fv = prepared_hybrid
+    w.vessel_tab.aneurysm.pick(np.array([0, 7.0, 0]))
+    w.start_job(w.session.deploy, lambda r: None)
+    qtbot.waitUntil(lambda: not w.busy and w.session.deployment is not None, timeout=90000)
+    other = 1 - w.session.inlet
+    w.vessel_tab.ends.table.selectRow(other)
+    assert w.session.next_action() == Action.FIND_CENTRELINES and w.session.deployment is None
+    assert any("because the inlet changed" in l for l in w.console_dock.lines())
+    assert ("show_plan", (None,)) in fv.calls and ("show_centrelines", (None,)) in fv.calls
