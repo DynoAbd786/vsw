@@ -4,7 +4,9 @@ import traceback
 from typing import Callable
 
 from PySide6.QtCore import QObject, QSettings, Qt, Signal
-from PySide6.QtGui import QAction, QFont, QKeySequence
+from pathlib import Path
+
+from PySide6.QtGui import QAction, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QDockWidget, QLabel, QMainWindow, QTabWidget, QToolBar, QVBoxLayout, QWidget)
 
 from vsw.app import worker
@@ -16,6 +18,8 @@ TOOLBAR = [(Action.OPEN, "Open", "Ctrl+O"), (Action.FIND_CENTRELINES, "Find cent
            (Action.PICK_ANEURYSM, "Pick aneurysm", None), (Action.DEPLOY, "Deploy", "Ctrl+D"),
            (Action.EXPORT, "Export", "Ctrl+E")]
 TABS = ["Vessel", "Stent", "Display", "Results", "Simulation"]
+EMPTY_HINT = "Drop a vessel file here or press Ctrl+O"
+MESH_SUFFIXES = {".vtp", ".stl", ".obj", ".vtk"}
 
 
 class _Bridge(QObject):
@@ -83,6 +87,17 @@ class HybridWindow(QMainWindow):
         self._bridge.message.connect(self.console_dock.log)
         session.add_listener(self._bridge.message.emit)
 
+        from vsw.app.tabs.vessel import VesselTab
+        self.vessel_tab = VesselTab(self)
+        self.set_tab("Vessel", self.vessel_tab)
+        self.action_handlers[Action.OPEN] = self.vessel_tab.load.choose_file
+        self.action_handlers[Action.FIND_CENTRELINES] = self.vessel_tab.ends.find_centrelines
+        self.action_handlers[Action.PICK_ANEURYSM] = self.vessel_tab.aneurysm.start_pick
+
+        self.setAcceptDrops(True)
+        QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self.cancel_pick)
+        self.viewer.show_overlay(EMPTY_HINT)
+
         self.resize(1500, 900)
         if self.settings.value("geometry") is not None:
             self.restoreGeometry(self.settings.value("geometry"))
@@ -113,6 +128,36 @@ class HybridWindow(QMainWindow):
     def _log_shortcuts(self):
         self.console_dock.log("Shortcuts: Ctrl+O open · Ctrl+D deploy · Ctrl+E export · Esc cancel picking · "
                               "F frame the stent (or the vessel) · Ctrl+Q quit")
+
+    # --- picking and drag-and-drop ------------------------------------------------------------------
+    def begin_pick(self, callback, hint: str) -> None:
+        self.viewer.enable_surface_pick(callback)
+        self.viewer.show_overlay(hint)
+
+    def cancel_pick(self) -> None:
+        self.viewer.disable_pick()
+        self.viewer.show_overlay(None if self.session.surface is not None else EMPTY_HINT)
+
+    def handle_drop(self, paths: list[Path]) -> None:
+        paths = [Path(p) for p in paths]
+        if len(paths) != 1 or paths[0].suffix.lower() not in MESH_SUFFIXES:
+            what = "one file at a time" if len(paths) > 1 else f"{paths[0].name if paths else 'that'}"
+            self.banner.show_message(f"Drop one .vtp, .stl, .obj or .vtk file ({what} cannot be opened).", "warning")
+            return
+        self.vessel_tab.load.open_path(paths[0])
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Escape:   # also reached when a child widget has focus and ignores Esc
+            self.cancel_pick()
+            return
+        super().keyPressEvent(event)
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        self.handle_drop([Path(u.toLocalFile()) for u in event.mimeData().urls()])
 
     # --- guidance -----------------------------------------------------------------------------------
     def run_action(self, action: Action) -> None:

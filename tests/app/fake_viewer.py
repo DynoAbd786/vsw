@@ -41,4 +41,5 @@ class FakeViewer:
         self.pick_callback = None
         self._rec("disable_pick")
 
+    def show_overlay(self, text): self._rec("show_overlay", text)
     def close(self): self._rec("close")

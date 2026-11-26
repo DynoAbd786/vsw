@@ -121,9 +121,16 @@ class Viewer:
             self._actors[name].SetVisibility(visible)
         self._qi.render()
 
+    def show_overlay(self, text: str | None) -> None:
+        self._drop("overlay")
+        if text:
+            self._put("overlay", self._qi.add_text(text, position="upper_edge", font_size=12, color="#333333",
+                                                   name="overlay"))
+        self._qi.render()
+
     def enable_surface_pick(self, callback) -> None:
         self._qi.enable_surface_point_picking(callback=lambda p: callback(np.asarray(p, float)), show_point=False,
-                                              show_message="Click a point on the vessel", left_clicking=True)
+                                              show_message=False, left_clicking=True)
 
     def disable_pick(self) -> None:
         self._qi.disable_picking()

@@ -38,3 +38,33 @@ def prepared_window(qtbot, tmp_path):
     w.ends_panel.find_centrelines()
     qtbot.waitUntil(lambda: w.step_enabled(Step.ANEURYSM) and not w.busy, timeout=60000)
     return w, fv
+
+
+@pytest.fixture
+def hybrid(qtbot, tmp_path):
+    """A fresh HybridWindow with a FakeViewer and throwaway settings."""
+    from PySide6.QtCore import QSettings
+    from fake_viewer import FakeViewer
+    from vsw.app.hybrid import HybridWindow
+    from vsw.app.session import Session
+    fv = FakeViewer()
+    w = HybridWindow(Session(), fv, settings=QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    qtbot.addWidget(w)
+    return w, fv
+
+
+@pytest.fixture
+def prepared_hybrid(qtbot, tmp_path, hybrid):
+    """HybridWindow with side_aneurysm() loaded and its centrelines found through the Vessel tab."""
+    import numpy as np
+    from shapes import side_aneurysm
+    from vsw.app.session import Action
+    w, fv = hybrid
+    src = tmp_path / "side.vtp"
+    side_aneurysm().save(src)
+    w.vessel_tab.load.open_path(src)
+    qtbot.waitUntil(lambda: w.session.next_action() == Action.FIND_CENTRELINES and not w.busy, timeout=20000)
+    w.vessel_tab.ends.choose_inlet_near(np.array([0, 0, -18.0]))
+    w.vessel_tab.ends.find_centrelines()
+    qtbot.waitUntil(lambda: w.session.next_action() == Action.PICK_ANEURYSM and not w.busy, timeout=60000)
+    return w, fv
