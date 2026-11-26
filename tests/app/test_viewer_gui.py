@@ -92,3 +92,70 @@ def test_f_frames_even_when_the_3d_view_has_focus(qtbot, tmp_path):
     w.viewer.widget().setFocus()
     QTest.keyClick(w.viewer.widget(), Qt.Key_F)
     assert framed == ["vessel"]
+
+
+def _shown(qtbot):
+    from vsw.app.viewer import Viewer
+    v = Viewer()
+    qtbot.addWidget(v.widget())
+    v.widget().resize(600, 400)
+    v.widget().show()
+    v.show_vessel(straight_tube())
+    v.widget().view_xz()
+    qtbot.wait(200)
+    return v
+
+
+def _display_xy(v, p):
+    ren = v.widget().renderer
+    ren.SetWorldPoint(*p, 1.0)
+    ren.WorldToDisplay()
+    x, y, _ = ren.GetDisplayPoint()
+    return int(round(x)), int(round(y))
+
+
+def test_click_on_the_vessel_sets_the_rotation_centre(qtbot):
+    # the original app's control: click a point, the view rotates about it
+    import numpy as np
+    v = _shown(qtbot)
+    cam = v.widget().camera
+    direction, distance = np.array(cam.direction), cam.distance
+    v._click_at(*_display_xy(v, (0.0, -2.0, 10.0)))        # the near wall (r=2) at z=10, facing the camera
+    f = np.array(cam.focal_point)
+    assert abs(f[2] - 10.0) < 0.5 and abs(np.hypot(f[0], f[1]) - 2.0) < 0.1   # a wall point near z=10
+    assert np.allclose(cam.direction, direction, atol=1e-6) and cam.distance == pytest.approx(distance)
+    assert "focus" in v.layers()
+    v.close()
+
+
+def test_click_while_picking_does_not_move_the_camera(qtbot):
+    import numpy as np
+    v = _shown(qtbot)
+    v.enable_surface_pick(lambda p: None)
+    before = np.array(v.widget().camera.focal_point)
+    v._click_at(*_display_xy(v, (0.0, -2.0, 10.0)))
+    assert np.allclose(v.widget().camera.focal_point, before) and "focus" not in v.layers()
+    v.close()
+
+
+def test_click_on_empty_space_changes_nothing(qtbot):
+    import numpy as np
+    v = _shown(qtbot)
+    before = np.array(v.widget().camera.focal_point)
+    v._click_at(2, 2)                                      # a corner: background
+    assert np.allclose(v.widget().camera.focal_point, before)
+    v.close()
+
+
+def test_real_mouse_click_sets_the_rotation_centre(qtbot):
+    import numpy as np
+    from PySide6.QtCore import QPoint, Qt
+    v = _shown(qtbot)
+    x, y = _display_xy(v, (0.0, -2.0, 10.0))
+    w = v.widget()
+    ratio = w.devicePixelRatioF()
+    pos = QPoint(int(x / ratio), int(w.height() - y / ratio))   # VTK counts pixels from the bottom
+    qtbot.mouseClick(w, Qt.LeftButton, pos=pos)
+    qtbot.waitUntil(lambda: "focus" in v.layers(), timeout=2000)
+    assert abs(np.array(w.camera.focal_point)[2] - 10.0) < 0.5
+    v.close()

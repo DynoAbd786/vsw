@@ -43,10 +43,25 @@ class Placement:
 
 
 def _locator(vessel: Vessel) -> vtk.vtkOBBTree:
-    tree = vtk.vtkOBBTree()
-    tree.SetDataSet(vessel.surface)
-    tree.BuildLocator()
+    """Ray-test tree of the vessel wall, built once per vessel (re-planning while a slider moves reuses it)."""
+    tree = vessel.__dict__.get("_obb_tree")
+    if tree is None:
+        tree = vtk.vtkOBBTree()
+        tree.SetDataSet(vessel.surface)
+        tree.BuildLocator()
+        vessel.__dict__["_obb_tree"] = tree
     return tree
+
+
+def opened_profile(placement: "Placement", n: int = 120) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(arc length, centreline point, radius) along the planned stent, with the radius it is expected to open
+    to: its rated radius where the vessel is wider, else the vessel's inscribed radius (also across a side
+    opening, where the far wall still holds it). For previews; the deployment itself finds the wall exactly."""
+    path = placement.path
+    s = np.linspace(max(placement.s_start, 0.0), min(placement.s_end, path.length), n)
+    pts = np.array([path.point_at(x) for x in s])
+    r = np.minimum(placement.device.diameter / 2, np.array([path.radius_at(x) for x in s]))
+    return s, pts, r
 
 
 def _visible(tree: vtk.vtkOBBTree, o: np.ndarray, target: np.ndarray) -> bool:

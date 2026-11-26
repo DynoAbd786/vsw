@@ -180,21 +180,28 @@ class Session:
         self._emit("Aneurysm point set at " + ", ".join(f"{x:.2f}" for x in self.aneurysm_point))
         self.plan()
 
-    def plan(self, path_index: int | None = None, centre_s: float | None = None, diameter: float | None = None,
-             length: float | None = None):
+    def preview_plan(self, path_index: int | None = None, centre_s: float | None = None,
+                     diameter: float | None = None, length: float | None = None):
+        """(placement, None) or (None, reason) for these choices, changing nothing and saying nothing: for live
+        feedback while a control is being dragged. plan() commits."""
         if (diameter is None) != (length is None):
             raise ValueError("give both diameter and length, or neither")
         if self.aneurysm_point is None:
             raise RuntimeError("choose the aneurysm first")
-        self._clear_from(Step.DEPLOY, "the plan changed")
-        self.placement, self.plan_error = None, None
         device = BraidedDevice(float(diameter), float(length)) if diameter is not None else None
         try:
-            self.placement = plan_placement(self.vessel, self.aneurysm_point, path_index=path_index, device=device,
-                                            centre_s=centre_s)
+            return plan_placement(self.vessel, self.aneurysm_point, path_index=path_index, device=device,
+                                  centre_s=centre_s), None
         except (OutOfDeviceRange, PlacementError) as e:
-            self.placement, self.plan_error = None, str(e)
-            self._emit(f"No device fits: {e}")
+            return None, str(e)
+
+    def plan(self, path_index: int | None = None, centre_s: float | None = None, diameter: float | None = None,
+             length: float | None = None):
+        placement, error = self.preview_plan(path_index, centre_s, diameter, length)
+        self._clear_from(Step.DEPLOY, "the plan changed")
+        self.placement, self.plan_error = placement, error
+        if error is not None:
+            self._emit(f"No device fits: {error}")
         else:
             p = self.placement
             self._emit(f"Planned a {p.device.diameter:.2f} × {p.device.length:.0f} mm device, "

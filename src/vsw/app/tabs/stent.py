@@ -1,5 +1,5 @@
 """Stent tab: Device, Placement, Deploy."""
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QComboBox, QFormLayout, QLabel, QPushButton, QSlider
 
 from vsw.app.session import Action
@@ -7,6 +7,7 @@ from vsw.app.tabs import Group, Tab
 from vsw.device import RATED_DIAMETERS, RATED_LENGTHS, BraidedDevice
 
 TICKS_PER_MM = 10
+LIVE_MS = 15   # coalesce slider moves: at most one live preview per this many ms (a re-plan takes ~40 ms)
 
 
 def device_line(dev: BraidedDevice) -> str:
@@ -76,20 +77,45 @@ class PlacementGroup(Group):
         self.layout_.addWidget(self.summary)
         self._syncing = False
         self._paths_of = None
+        self._live = QTimer(self)
+        self._live.setSingleShot(True)
+        self._live.setInterval(LIVE_MS)
+        self._live.timeout.connect(self._preview_now)
         self.slider.sliderReleased.connect(lambda: self.set_centre(self.slider.value() / TICKS_PER_MM))
         self.slider.valueChanged.connect(self._slider_moved)
         self.path_box.activated.connect(self._path_changed)
 
     def set_centre(self, s: float) -> None:
+        self._live.stop()          # a preview queued before the release must not draw over the committed plan
         self.tab.centre = float(s)
         self.tab.replan()
 
     def error_text(self) -> str:
         return self.session.plan_error or ""
 
+    @staticmethod
+    def describe(p) -> str:
+        return (f"Deployed {p.s_end - p.s_start:.1f} mm long, from {p.s_start:.1f} to {p.s_end:.1f} mm along the "
+                f"path; neck {p.neck_span[0]:.1f}–{p.neck_span[1]:.1f} mm.")
+
     def _slider_moved(self, value):
-        if not self._syncing and not self.slider.isSliderDown():
+        if self._syncing:
+            return
+        if self.slider.isSliderDown():
+            if not self._live.isActive():
+                self._live.start()
+        else:
             self.set_centre(value / TICKS_PER_MM)
+
+    def _preview_now(self) -> None:
+        """While dragging: re-plan at the slider's position and draw it, without committing or logging."""
+        if self.session.aneurysm_point is None or self.window_.busy:
+            return
+        d, L = self.tab.device_choice
+        p, err = self.session.preview_plan(path_index=self.path_index(), centre_s=self.slider.value() / TICKS_PER_MM,
+                                           diameter=d, length=L)
+        self.viewer.show_plan(p)
+        self.summary.setText(self.describe(p) if p is not None else err)
 
     def _path_changed(self, _):
         self.tab.centre = None   # a position on another path means nothing here: start from automatic
@@ -112,8 +138,7 @@ class PlacementGroup(Group):
                 self.path_box.setCurrentIndex(p.path_index)
                 self.slider.setRange(0, int(p.path.length * TICKS_PER_MM))
                 self.slider.setValue(int(round((p.s_start + p.s_end) / 2 * TICKS_PER_MM)))
-                self.summary.setText(f"Deployed {p.s_end - p.s_start:.1f} mm long, from {p.s_start:.1f} to "
-                                     f"{p.s_end:.1f} mm along the path; neck {p.neck_span[0]:.1f}–{p.neck_span[1]:.1f} mm.")
+                self.summary.setText(self.describe(p))
             else:
                 self.summary.setText(self.error_text())
         finally:

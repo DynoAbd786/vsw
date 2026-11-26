@@ -119,3 +119,16 @@ def test_clearing_is_announced(tmp_path):
 def test_hints_cover_every_action():
     from vsw.app.session import HINTS, Action
     assert set(HINTS) == set(Action) and HINTS[Action.OPEN] == "Next: open a vessel (Ctrl+O)"
+
+
+def test_preview_plan_changes_nothing(tmp_path):
+    s = _ready(tmp_path)
+    s.set_aneurysm(np.array([0, 7.0, 0]))
+    before, said = s.placement, []
+    s.add_listener(said.append)
+    centre = (before.s_start + before.s_end) / 2
+    p, err = s.preview_plan(path_index=before.path_index, centre_s=centre - 2.0)
+    assert err is None and (p.s_start + p.s_end) / 2 == pytest.approx(centre - 2.0)
+    assert s.placement is before and said == []
+    p, err = s.preview_plan(path_index=before.path_index, centre_s=1.0)   # runs off the vessel start
+    assert p is None and "vessel end" in err and s.plan_error is None

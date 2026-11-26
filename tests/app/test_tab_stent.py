@@ -83,3 +83,33 @@ def test_replay_never_draws_a_stale_stent(qtbot, prepared_hybrid):
     n = len(fv.calls)
     fv.finish_replay()
     assert "show_result" not in [c[0] for c in fv.calls[n:]]
+
+
+def test_dragging_the_slider_moves_the_plan_live(qtbot, prepared_hybrid):
+    w, fv = prepared_hybrid
+    _pick(w)
+    g, committed = w.stent_tab.placement, w.session.placement
+    centre = (committed.s_start + committed.s_end) / 2
+    lines = len(w.console_dock.lines())
+    g.slider.setSliderDown(True)
+    g.slider.setValue(g.slider.value() - 20)                     # 2 mm upstream, still dragging
+    def drawn_centre():
+        p = [c[1][0] for c in fv.calls if c[0] == "show_plan"][-1]
+        return None if p is None else (p.s_start + p.s_end) / 2
+    qtbot.waitUntil(lambda: drawn_centre() is not None and abs(drawn_centre() - (centre - 2.0)) < 0.05, timeout=2000)
+    assert w.session.placement is committed and len(w.console_dock.lines()) == lines
+    assert "from" in g.summary.text()
+    g.slider.setSliderDown(False)
+    g.slider.sliderReleased.emit()
+    p = w.session.placement
+    assert p is not committed and (p.s_start + p.s_end) / 2 == pytest.approx(centre - 2.0, abs=0.05)
+
+
+def test_dragging_off_the_vessel_explains_live(qtbot, prepared_hybrid):
+    w, fv = prepared_hybrid
+    _pick(w)
+    g = w.stent_tab.placement
+    g.slider.setSliderDown(True)
+    g.slider.setValue(10)                                        # 1 mm: the stent would run off the start
+    qtbot.waitUntil(lambda: "vessel end" in g.summary.text(), timeout=2000)
+    assert w.banner.text() == "" and w.session.plan_error is None

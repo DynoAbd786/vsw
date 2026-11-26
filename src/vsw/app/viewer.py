@@ -7,6 +7,7 @@ import pyvista as pv
 from PySide6.QtCore import QTimer
 
 VESSEL, STENT, OPENING = "#cfe0e3", "#e39a2d", "#d64545"
+CLICK_PX = 3   # a left press and release this close together is a click (sets the rotation centre), not a drag
 
 
 class Viewer:
@@ -19,6 +20,44 @@ class Viewer:
         self._visible: dict[str, bool] = {}
         self._vessel = None
         self._timer: QTimer | None = None
+        # The original app's control: click a point on the vessel and the view rotates about it.
+        self._picking = False
+        self._press = None
+        self._qi.iren.add_observer("LeftButtonPressEvent", self._on_press)
+        self._qi.iren.add_observer("LeftButtonReleaseEvent", self._on_release)
+
+    def _on_press(self, *_):
+        self._press = self._qi.iren.get_event_position()
+
+    def _on_release(self, *_):
+        x, y = self._qi.iren.get_event_position()
+        press, self._press = self._press, None
+        if press is not None and max(abs(x - press[0]), abs(y - press[1])) <= CLICK_PX:
+            self._click_at(x, y)
+
+    def _click_at(self, x: int, y: int) -> None:
+        """A click (not a drag) on the vessel makes that point the centre of rotation; while a pick is armed
+        the click belongs to the pick."""
+        if self._picking:
+            return
+        import vtk
+        picker = vtk.vtkCellPicker()
+        picker.SetTolerance(0.0005)
+        if picker.Pick(x, y, 0, self._qi.renderer):
+            self.focus_on(np.array(picker.GetPickPosition()))
+
+    def focus_on(self, point) -> None:
+        """Slide the camera so `point` is the centre of view and of rotation, keeping direction and zoom."""
+        point = np.asarray(point, float)
+        cam = self._qi.camera
+        shift = point - np.array(cam.GetFocalPoint())
+        cam.SetPosition(*(np.array(cam.GetPosition()) + shift))
+        cam.SetFocalPoint(*point)
+        size = float(np.linalg.norm(np.ptp(np.asarray(self._vessel.points), axis=0))) if self._vessel is not None else 30.0
+        self._put("focus", self._qi.add_mesh(pv.Sphere(radius=max(size / 200, 0.1), center=point), color="yellow",
+                                             pickable=False))
+        self._qi.renderer.ResetCameraClippingRange()
+        self._qi.render()
 
     def widget(self):
         return self._qi
@@ -73,7 +112,7 @@ class Viewer:
 
     def show_vessel(self, surface) -> None:
         self._stop_replay()
-        self._drop("ends", "centrelines", "aneurysm", "plan", "envelope", "stent")
+        self._drop("ends", "centrelines", "aneurysm", "plan", "envelope", "stent", "focus")
         self._vessel = surface
         self._put("vessel", self._qi.add_mesh(surface, color=VESSEL, opacity=0.35, smooth_shading=True,
                                               pickable=True))
@@ -109,9 +148,11 @@ class Viewer:
         self._stop_replay()
         self._drop("plan", "envelope", "stent")
         if placement is not None:
-            path = placement.path
-            pts = np.array([path.point_at(s) for s in np.linspace(placement.s_start, placement.s_end, 120)])
-            tube = pv.Spline(pts, 240).tube(radius=placement.device.diameter / 2, n_sides=48, capping=False)
+            from vsw.placement import opened_profile
+            _, pts, r = opened_profile(placement, n=240)   # the size it will open to, not the rated cylinder
+            line = pv.lines_from_points(pts)
+            line["r"] = r
+            tube = line.tube(scalars="r", absolute=True, n_sides=48, capping=False)
             self._put("plan", self._qi.add_mesh(tube, color="tab:blue", opacity=0.3, pickable=False))
         self._qi.render()
 
@@ -184,10 +225,12 @@ class Viewer:
         self._qi.render()
 
     def enable_surface_pick(self, callback) -> None:
+        self._picking = True
         self._qi.enable_surface_point_picking(callback=lambda p: callback(np.asarray(p, float)), show_point=False,
                                               show_message=False, left_clicking=True)
 
     def disable_pick(self) -> None:
+        self._picking = False
         self._qi.disable_picking()
 
     def screenshot(self, path: Path) -> None:

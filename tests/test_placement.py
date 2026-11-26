@@ -128,3 +128,21 @@ def test_moderate_taper_within_30_percent_is_allowed():
     v = prepare_vessel(side_aneurysm_tapered(r_narrow=1.3), inlet_near=np.array([0, 0, -18]))
     p = plan_placement(v, np.array([0, 7.0, 0]))
     assert p.device.diameter == 4.0
+
+
+@pytest.mark.vmtk
+def test_opened_profile_stays_inside_the_vessel(side):
+    from vsw.device import BraidedDevice
+    from vsw.placement import opened_profile
+    p = plan_placement(side, np.array([0, 7.0, 0]), device=BraidedDevice(4.5, 14))   # oversized for r=2
+    s, pts, r = opened_profile(p, n=200)
+    assert len(s) == len(pts) == len(r) == 200
+    vessel_r = np.array([p.path.radius_at(x) for x in s])
+    assert np.allclose(r, np.minimum(2.25, vessel_r))
+    assert r.max() < 2.25           # the r=2 vessel holds it in everywhere, the opening included (the far wall)
+
+
+@pytest.mark.vmtk
+def test_ray_locator_is_built_once_per_vessel(side):
+    from vsw.placement import _locator
+    assert _locator(side) is _locator(side)
